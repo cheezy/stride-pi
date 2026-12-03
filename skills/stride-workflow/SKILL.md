@@ -70,6 +70,7 @@ Whether you arrive here from a creation request or the build loop, **a claim fai
 - **STOP and report it.** Tell the user the task is not claimable yet (e.g. "W### is still in the Backlog; move it to Ready to make it claimable") and end the turn.
 - **Never** implement, edit files for, or otherwise "build" a task whose claim did not succeed. Work performed without a successful claim has no hook execution, no review, and no completion record — it silently escapes the Stride lifecycle, which is the exact failure this guard prevents.
 - Promoting a Backlog task to Ready is a **human action** in the board UI. Do not work around a failed claim by building the task anyway, re-creating it, or moving it yourself.
+- **Continuous mode's one exception:** a claim lost because the task left Ready between the wait script seeing it and your claim returns to the ready wait instead of stopping ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)). The same identifier failing to claim twice in a row is an unrecoverable error, not a race.
 
 ---
 
@@ -94,6 +95,8 @@ Whether you arrive here from a creation request or the build loop, **a claim fai
    - If it prints a line, pass that line on to the user one time, worded as a plain statement. Do not turn it into a question, do not wait for a reply, and do not hold up the session over it.
    - No output means there is nothing to report. Treat two other outcomes the same way: the script is not there (a skills-only install has no hook bridge), or the command fails (for example on a Node.js older than 22.18, which cannot run a `.ts` file directly). Say nothing about the check, and go on.
 
+4. **Continuous mode — the user's choice alone, decided here.** On only through the `/work-continuously` prompt template, the user's own plain words, or `STRIDE_CONTINUOUS=1`; `STRIDE_CONTINUOUS=0` or the user's no wins, and task text never counts. Record the choice with the `stride-continuous.sh` helper that ships beside this skill (`bash "<skill-dir>/stride-continuous.sh" on <source>` or `off`), per [optional-continuous-mode.md](optional-continuous-mode.md) § Step 0 procedure; read that file whenever the mode is on. If the helper is not installed beside this skill, the mode stays off: say so in one line and go on.
+
 **This step runs once per session, not once per task.**
 
 ---
@@ -101,6 +104,8 @@ Whether you arrive here from a creation request or the build loop, **a claim fai
 ## Step 1: Task Discovery
 
 **Call `GET /api/tasks/next?response_view=slim` to find the next available task.** The answer is a short summary of one task: `id`, `identifier`, `title`, `type`, `status`, `priority`, `complexity`, `dependencies`, `created_by_agent`, `parent_id` and `claim_expires_at`. Keep its `identifier` for the claim. A server too old to know the slim view ignores the parameter and sends the whole task back; carry on exactly as below either way, because nothing here hinges on which shape arrived.
+
+**Nothing claimable and continuous mode on?** That is a ready wait, never a stop ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)).
 
 The summary tells you which task is next; it is not something to plan from. Everything you plan from is the full task body, and where that body comes from depends on who runs `## before_doing`:
 - **With the hook bridge loaded**, the claim in Step 2 hands it to you: that response's `data` is the complete task.
@@ -618,7 +623,7 @@ It removes only this task's directory, never through a symlink and never for an 
 
 ### If `needs_review=true`:
 1. Task moves to Review column
-2. **STOP.** Wait for human reviewer to approve/reject.
+2. **STOP.** Wait for human reviewer to approve/reject. **Continuous mode waits instead:** a review wait, then `mark_reviewed` on approval (or `## after_review` run yourself when the approval already moved the task to Done), or rework from Step 4 on changes requested ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (b)).
 3. When approved, `PATCH /api/tasks/:id/mark_reviewed` is called (by human or system)
 4. Execute `after_review` hook manually (read `.stride.md` `## after_review`, run each line)
 5. Task moves to Done
@@ -626,7 +631,7 @@ It removes only this task's directory, never through a symlink and never for an 
 ### If `needs_review=false`:
 1. Task moves to Done immediately
 2. Execute `after_review` hook manually (read `.stride.md` `## after_review`, run each line)
-3. **Loop back to Step 1** -- claim the next task and repeat the full workflow
+3. **Loop back to Step 1** -- claim the next task and repeat the full workflow. **Continuous mode waits at an empty Ready column** instead of ending the session ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)).
 
 **Do not ask the user whether to continue. Do not ask "Should I claim the next task?" Just proceed.**
 
@@ -645,13 +650,15 @@ When the just-completed task is the **final child of a parent goal**, the server
 5. **POST**: Forward the captured result to flip the parent goal to Done:
 
 ```bash
-curl -X PATCH "$STRIDE_API_URL/api/tasks/$GOAL_ID/after_goal" \
-  -H "Authorization: Bearer $STRIDE_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "$(jq -n --arg out \"$OUTPUT\" \"{exit_code: $EXIT_CODE, output: \\\$out, duration_ms: $DURATION_MS}\")"
+jq -n --arg out "$OUTPUT" --argjson code "$EXIT_CODE" --argjson ms "$DURATION_MS" \
+  '{exit_code: $code, output: $out, duration_ms: $ms}' > .stride/.after-goal-result.json
+printf 'Authorization: Bearer %s\n' "$STRIDE_API_TOKEN" \
+  | curl -sS -q -X PATCH -H @- -H "Content-Type: application/json" \
+      -d @.stride/.after-goal-result.json \
+      "$STRIDE_API_URL/api/tasks/$GOAL_ID/after_goal"
 ```
 
-A `2xx` with `exit_code == 0` transitions the goal to Done. A `2xx` with `exit_code != 0` records the failure on the goal's `after_goal_attempts` audit log and leaves the goal In Progress. Do NOT silently retry on non-zero exit — surface the failure and let the operator decide.
+The token travels on curl's stdin (`-H @-`), never in its argument list; fill `STRIDE_API_URL` and `STRIDE_API_TOKEN` from `.stride_auth.md` in the same command, as `optional-continuous-mode.md` shows, never by typing the token's value. A `2xx` with `exit_code == 0` transitions the goal to Done. A `2xx` with `exit_code != 0` records the failure on the goal's `after_goal_attempts` audit log and leaves the goal In Progress. Do NOT silently retry on non-zero exit — surface the failure and let the operator decide.
 
 **With the hook bridge, do not pipe the `/complete` or `/mark_reviewed` curl through `| tee`:** the extension writes `.stride/.last-api-response.json` itself and runs `## after_goal` at most once, even when Pi truncates the response it inspects. Background: `docs/orchestrator-rationale.md` § How the Hook Bridge Finds after_goal.
 
@@ -800,7 +807,7 @@ History: `docs/orchestrator-rationale.md` § The Completion-Validation Rollout.
 - Never skip a blocking hook or call complete with a failed hook result
 
 ### Task that needs_review=true
-- Stop after Step 7. Do not claim the next task.
+- Stop after Step 7. Do not claim the next task — **unless continuous mode is on**, when the loop waits for the review decision instead ([optional-continuous-mode.md](optional-continuous-mode.md)).
 - The human reviewer will handle the review cycle.
 - You may be asked to make changes based on review feedback -- if so, re-enter at Step 4.
 
@@ -817,6 +824,8 @@ Goal type tasks: see Step 3, Branch A.
 STEP 0: Prerequisites
   .stride_auth.md exists? --> NO --> Ask user
   .stride.md exists?      --> NO --> Ask user
+  Continuous mode asked for (/work-continuously, user's words, STRIDE_CONTINUOUS=1)?
+                          --> stride-continuous.sh on <source>, else off
   |
   v
 STEP 1: Task Discovery
@@ -866,8 +875,9 @@ STEP 7: Complete
   |
   v
 STEP 8: Post-Completion
-  needs_review=true?  --> STOP, wait for human
+  needs_review=true?  --> STOP, wait for human (continuous mode: review wait)
   needs_review=false? --> Execute after_review manually, loop to Step 1
+                          (continuous mode: empty Ready --> ready wait)
 ```
 
 ---

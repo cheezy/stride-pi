@@ -23,9 +23,11 @@ the changelog.
   alone; the release commit writes the whole entry and bumps the version, and
   touches nothing else.
 
-There is no `[Unreleased]` heading now, so the file is set up for the second
-shape. Work landed since the last tag has no entry yet — the release commit
-writes it.
+W3009 reintroduced an `[Unreleased]` heading (and says so in it), so the
+first shape is what the file is currently set up for: the release commit
+renames that heading to the version and date and bumps `package.json`. If you
+go back to the second shape instead, do it deliberately and say so in that
+release's entry; do not leave the file half in each shape.
 
 **Catalog: none.** This extension is not listed in any marketplace or catalog
 repository, so there is nothing to sync. Users install with the `install.sh`
@@ -54,8 +56,11 @@ skipped.
 
 ## Steps
 
-1. Run the gate. The root `npm test` covers the hook bridge only, so run the
-   subagent-dispatch tests as well:
+1. Run the gate. The root `npm test` covers the hook bridge and `test/` —
+   the continuous-mode suites (`test/continuous-mode.test.ts` runs
+   `test/test-stride-wait.sh` and `test/test-stride-continuous.sh`, which need
+   `bash` and `curl` and take about two minutes) — but not subagent-dispatch,
+   so run its tests as well:
 
    ```bash
    npm test

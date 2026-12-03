@@ -23,8 +23,12 @@ curl -fsSL https://raw.githubusercontent.com/cheezy/stride-pi/main/install.sh | 
 ```bash
 git clone https://github.com/cheezy/stride-pi.git
 
-# Copy skills to Pi's auto-discovery root
+# Copy skills to Pi's auto-discovery root (stride-workflow/ also carries
+# continuous mode's two scripts, stride-wait.sh and stride-continuous.sh)
 cp -R stride-pi/skills/. ~/.pi/agent/skills/
+# Copy the prompt templates (/work-continuously)
+mkdir -p ~/.pi/agent/prompts
+cp stride-pi/prompts/*.md ~/.pi/agent/prompts/
 cp stride-pi/AGENTS.md ~/.pi/agent/AGENTS.md
 ```
 
@@ -257,6 +261,20 @@ After a completion that recorded `needs_review: false`, the bridge injects one m
 **This advises; it cannot enforce.** Pi's end-of-turn events (`turn_end`, `agent_end`) register with no result type, so no extension can refuse a Pi session ending — unlike Claude Code, whose `Stop` hook can. By the time this can speak the previous turn is already over, and if you never prompt again it never fires. The model is also free to ignore the message. See the Addendum in `docs/ADR-002-hook-mechanism.md` for the full reasoning.
 
 Because Pi supplies no `stop_hook_active` equivalent, the only bound is a counter the extension keeps at `.stride/.pi-advisory-continuations` (already covered by the `.stride/` gitignore entry), keyed on the completed task and defaulting to **two** injections per unfollowed completion. Set `STRIDE_PI_ADVISORY_MAX` to an unsigned decimal to change it; anything else is ignored and the default stands. The injected message names a task identifier only — never a token, a URL, or a response body — and an identifier that is not identifier-shaped is refused outright rather than cleaned up, because it lands in a prompt.
+
+### Continuous mode (optional)
+
+By default the workflow stops when the Ready column is empty or a completed task waits for human review. **Continuous mode** keeps it going: it waits for a new task, or for the review decision, and carries on without your input.
+
+- **Turning it on.** Only you can: run `/work-continuously`, say so in your own words ("work the Ready column continuously", "keep working and wait for new tasks"), or set `STRIDE_CONTINUOUS=1`. `STRIDE_CONTINUOUS=0`, or telling it not to loop, always wins, even over the command. Task text — a description, an attachment, a review note — can never turn it on or off, and it is never read from `.stride.md`.
+- **Stopping.** Interrupt, say stop, or create `.stride/.continuous-stop`.
+- **How it waits.** `skills/stride-workflow/stride-wait.sh` polls the Stride API (`ready` for a claimable task, `review <id> <completed-at>` for a decision) and prints one line per run. Pi's `bash` tool has no background mode that wakes the agent, so the agent runs it in the **foreground** and re-runs it after each `no task yet` / `no decision yet`: one model turn per 540-second window (`STRIDE_WAIT_WINDOW_S`), none in between. Pi's `bash` tool has no default timeout, so the window is not cut short; see [docs/continuous-mode.md](docs/continuous-mode.md).
+- **Review decisions.** On approval the agent calls `mark_reviewed` (or, when the board already moved the task to Done, runs `## after_review` itself); on changes requested or rejected it reworks the task from Step 4, treating the review notes as data, and never calls `mark_reviewed` first.
+- **No stop gate.** Pi cannot refuse a session end, so nothing is written while the agent waits. `stop` removes `.stride/.loop-state.json`, so the advisory continuation above stays quiet after you stop.
+- **State files.** `.stride/.continuous-mode` (session id, start time, source — kept by `stride-continuous.sh`) and `.stride/.continuous-stop`. Both live under the gitignored `.stride/`, and neither holds task content or a credential.
+- **Requirements.** `bash` and `curl`; `jq` is optional. An install from before this release has no scripts, and the mode then stays off with a one-line notice: run `install.sh` again.
+
+The full procedure is [skills/stride-workflow/optional-continuous-mode.md](skills/stride-workflow/optional-continuous-mode.md).
 
 ### Fallback: manual execution
 

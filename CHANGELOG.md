@@ -23,6 +23,23 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+*This heading is reintroduced deliberately (W3009), as RELEASE.md allows: the next release commit stamps it with a version and date and bumps `package.json`, rather than writing the whole entry from scratch.*
+
+### Added — continuous mode (W3009)
+
+- **Ported from stride 1.90.0.** When you run the new `/work-continuously` prompt template, ask in your own words, or set `STRIDE_CONTINUOUS=1`, `stride-workflow` waits for a new task at an empty Ready column and for the human decision on a `needs_review` task, instead of ending the session. `STRIDE_CONTINUOUS=0` or your no wins, even over the command, and task text never changes the mode.
+- **New `skills/stride-workflow/stride-wait.sh`.** It prints stride's output lines and exit codes byte for byte, keeps stride's 540-second default window (Pi's `bash` tool has no default timeout) and keeps the token on curl's stdin, never in argv.
+- **New `skills/stride-workflow/stride-continuous.sh`.** It keeps the session-scoped `.stride/.continuous-mode` file and refuses a symlinked `.stride`. `stop` removes `.stride/.loop-state.json` so the hook bridge's advisory continuation stays quiet after you stop; there is no halt record, because Pi has no stop gate to read one.
+- **New `skills/stride-workflow/optional-continuous-mode.md`**, with the canon anchors `continuous-mode-opt-in` and `wait-script-contract` (v1). Step 0 item 4, Step 1, the Backlog Claim-Fail Guard, Step 8, the needs_review edge case and the flowchart in `SKILL.md` point to it.
+- **New `prompts/work-continuously.md`**, Pi's `/work-continuously` command. `package.json` lists `./prompts` under `pi.prompts`.
+- **`install.sh` copies each skill folder whole**, not just its `SKILL.md`, so the scripts and the new markdown reach the install, and copies `prompts/*.md` into the `prompts/` folder beside the skills. An install from before this release has no scripts, and the mode then stays off with a one-line notice: run `install.sh` again.
+- **Not applicable here:** `continuous-waiting-state`, because Pi's `turn_end` and `agent_end` cannot refuse a turn end, so there is no waiting record.
+- **New `docs/continuous-mode.md`.** It records why the wait runs in the foreground (Pi's `bash` tool has no background mode that wakes the agent), why the window stays at 540 seconds, the turned-down extension-side poller, and a re-measure checklist. README, AGENTS.md and RELEASE.md are updated.
+- **New suites.** `test/test-stride-wait.sh` and `test/test-stride-continuous.sh` are run by `test/continuous-mode.test.ts`, which also pins the skill, prompt and packaging text; the root `npm test` now runs `test/*.test.ts` too.
+- **Not run in a live Pi session.** The suites and `npm test` pass; the time-limit probe and the end-to-end loop the task names need a live Pi session against a test board and were not run.
+
 ## [1.23.0] - 2026-11-09
 
 This release ports stride's G491: the hook bridge downloads a claimed task's attachments (a mockup, an error screenshot, a spec someone attached to the task), and the workflow hands them to the explorer and reviewer as untrusted data. The cross-port contract is `stride/docs/porting-attachments.md`, and the code is a port of stride W2522. It has not been run in a live Pi session; `npm test` pins it.

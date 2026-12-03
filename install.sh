@@ -62,7 +62,10 @@ if ! git clone --quiet --depth 1 "$REPO" "$TMPDIR/stride-pi"; then
   exit 1
 fi
 
-# Copy skills (each skill is a directory with SKILL.md)
+# Copy skills (each skill is a directory with SKILL.md). (W3009) The whole
+# folder is copied, not just SKILL.md: stride-workflow ships the continuous-mode
+# scripts (stride-wait.sh, stride-continuous.sh) and optional-continuous-mode.md
+# beside its SKILL.md, and the skill runs them from its own folder.
 skill_count=$(find "$TMPDIR/stride-pi/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 echo "Installing $skill_count skills..."
 for skill_dir in "$TMPDIR/stride-pi/skills"/*/; do
@@ -71,8 +74,20 @@ for skill_dir in "$TMPDIR/stride-pi/skills"/*/; do
   # Skip placeholder directories (.gitkeep-only) that have no SKILL.md
   [ -f "$skill_dir/SKILL.md" ] || continue
   mkdir -p "$INSTALL_DIR/skills/$skill_name"
-  cp "$skill_dir/SKILL.md" "$INSTALL_DIR/skills/$skill_name/SKILL.md"
+  cp -R "$skill_dir"/. "$INSTALL_DIR/skills/$skill_name/"
 done
+
+# (W3009) Copy the prompt templates. Pi turns each prompts/<name>.md into the
+# /<name> command, so prompts/work-continuously.md becomes /work-continuously.
+prompt_count=0
+if [ -d "$TMPDIR/stride-pi/prompts" ]; then
+  mkdir -p "$INSTALL_DIR/prompts"
+  for prompt_file in "$TMPDIR/stride-pi/prompts"/*.md; do
+    [ -f "$prompt_file" ] || continue
+    cp "$prompt_file" "$INSTALL_DIR/prompts/"
+    prompt_count=$((prompt_count + 1))
+  done
+fi
 
 # Copy AGENTS.md to project root if --project, or to global dir
 if [ "$MODE" = "project" ]; then
@@ -133,6 +148,7 @@ echo "Stride for Pi installed successfully!"
 echo ""
 echo "Installed:"
 echo "  Skills:     $(find "$INSTALL_DIR/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ') skills"
+echo "  Prompts:    $prompt_count prompt template(s) (/work-continuously)"
 if [ "$INSTALL_EXTENSION" = "true" ]; then
   echo "  Extensions: $extension_count extension(s)"
 fi

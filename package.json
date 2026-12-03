@@ -20,12 +20,15 @@
     "skills": [
       "./skills"
     ],
+    "prompts": [
+      "./prompts"
+    ],
     "extensions": [
       "./extensions/subagent-dispatch",
       "./extensions/hook-bridge"
     ]
   },
   "scripts": {
-    "test": "node --test extensions/hook-bridge/*.test.ts"
+    "test": "node --test extensions/hook-bridge/*.test.ts test/*.test.ts"
   }
 }
