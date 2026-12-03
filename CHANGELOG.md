@@ -23,9 +23,9 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.24.0] - 2026-12-03
 
-*This heading is reintroduced deliberately (W3009), as RELEASE.md allows: the next release commit stamps it with a version and date and bumps `package.json`, rather than writing the whole entry from scratch.*
+*This entry was written under an `[Unreleased]` heading reintroduced by W3009, as RELEASE.md allows; the release commit stamped it with this version and date and bumped `package.json`.*
 
 ### Added — continuous mode (W3009)
 
