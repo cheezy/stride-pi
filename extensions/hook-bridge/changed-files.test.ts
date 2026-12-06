@@ -24,6 +24,7 @@ import {
   recordDiffUploadState,
   resolveSnapshotBase,
   selfHealChangedFilesUpload,
+  taskSkipsDiffUpload,
   writeClaimDirtyBaseline,
 } from "./changed-files.ts";
 
@@ -80,6 +81,17 @@ function stubFetch(
       globalThis.fetch = original;
     },
   };
+}
+
+/**
+ * (W2998) Decode the changed_files list a recorded PUT carried. A 2xx PUT now
+ * deletes the local snapshot, so tests that used to read the snapshot after a
+ * successful upload assert on the recorded request body instead.
+ */
+function putPayload(call: FetchCall): Array<{ path: string; diff: string }> {
+  const body = JSON.parse(call.init?.body as string);
+  assert.equal(body.changed_files.encoding, "base64");
+  return JSON.parse(Buffer.from(body.changed_files.data, "base64").toString("utf8"));
 }
 
 describe("captureChangedFiles", () => {
@@ -461,11 +473,9 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
         baseRef: base,
       });
 
+      // (W2998) A 2xx deletes the local snapshot; the PUT body carries the list.
       const snapPath = path.join(dir, ".stride-changed-files.json");
-      assert.ok(fs.existsSync(snapPath));
-      const parsed = JSON.parse(fs.readFileSync(snapPath, "utf-8"));
-      assert.equal(parsed.length, 1);
-      assert.equal(parsed[0].path, "a.txt");
+      assert.ok(!fs.existsSync(snapPath), "a 2xx PUT deletes the snapshot");
 
       assert.equal(stub.calls.length, 1);
       assert.equal(stub.calls[0].url, "https://api.example.com/api/tasks/W999/changed_files");
@@ -642,9 +652,10 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
         taskId: "W999",
         baseRef: undefined,
       });
-      const snapPath = path.join(dir, ".stride-changed-files.json");
-      assert.ok(fs.existsSync(snapPath));
-      assert.equal(fs.readFileSync(snapPath, "utf-8"), "[]");
+      // (W2998) The empty list was PUT (2xx), so the snapshot is gone.
+      assert.equal(stub.calls.length, 1);
+      assert.deepEqual(putPayload(stub.calls[0]), []);
+      assert.ok(!fs.existsSync(path.join(dir, ".stride-changed-files.json")));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1872,9 +1883,8 @@ describe("finalizeAfterDoing — D142 cross-clone + push safeguards (fetch mocke
         baseRef: branchPoint,
         trusted: true,
       });
-      const paths = JSON.parse(
-        fs.readFileSync(path.join(cloneA, ".stride-changed-files.json"), "utf-8"),
-      ).map((c: { path: string }) => c.path);
+      // (W2998) A 2xx deletes the snapshot; read the list from the PUT body.
+      const paths = putPayload(stub.calls[stub.calls.length - 1]).map((c) => c.path);
       assert.ok(paths.includes("task.txt"));
       assert.ok(!paths.includes("w1678.txt"));
       assert.equal(readDiffUploadState(cloneA).base, branchPoint);
@@ -1919,13 +1929,279 @@ describe("finalizeAfterDoing — D142 cross-clone + push safeguards (fetch mocke
       // against the moved origin/main, which would recompute to HEAD and empty
       // the snapshot).
       await finalizeAfterDoing({ cwd: work, command, taskId: "W55", baseRef: base, trusted: false });
-      const paths = JSON.parse(
-        fs.readFileSync(path.join(work, ".stride-changed-files.json"), "utf-8"),
-      ).map((c: { path: string }) => c.path);
+      // (W2998) A 2xx deletes the snapshot; read the refresh's PUT body.
+      const paths = putPayload(stub.calls[stub.calls.length - 1]).map((c) => c.path);
       assert.ok(paths.includes("tracked.txt"));
       assert.equal(readDiffUploadState(work).base, base);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("putChangedFiles snapshot cleanup (W2998)", () => {
+  let stub: FetchStub | null = null;
+  afterEach(() => {
+    if (stub) {
+      stub.restore();
+      stub = null;
+    }
+  });
+
+  function withSnapshot(fn: (dir: string, snap: string) => Promise<void>): Promise<void> {
+    const dir = mktemp();
+    const snap = path.join(dir, CHANGED_FILES_SNAPSHOT_FILE);
+    fs.writeFileSync(snap, "[]");
+    return fn(dir, snap).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
+  }
+
+  it("deletes the snapshot after a 2xx", () =>
+    withSnapshot(async (_dir, snap) => {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      const code = await putChangedFiles("https://api.example.com", "tok", "W1", [], snap);
+      assert.equal(code, 200);
+      assert.ok(!fs.existsSync(snap));
+    }));
+
+  it("keeps the snapshot after a non-2xx so the retry still has it", () =>
+    withSnapshot(async (_dir, snap) => {
+      stub = stubFetch(() => new Response("no", { status: 500 }));
+      const originalError = console.error;
+      console.error = () => {};
+      try {
+        await putChangedFiles("https://api.example.com", "tok", "W1", [], snap);
+      } finally {
+        console.error = originalError;
+      }
+      assert.ok(fs.existsSync(snap));
+    }));
+
+  it("keeps the snapshot after a transport failure", () =>
+    withSnapshot(async (_dir, snap) => {
+      stub = stubFetch(() => {
+        throw new Error("network unreachable");
+      });
+      const originalError = console.error;
+      console.error = () => {};
+      try {
+        assert.equal(await putChangedFiles("https://api.example.com", "tok", "W1", [], snap), 0);
+      } finally {
+        console.error = originalError;
+      }
+      assert.ok(fs.existsSync(snap));
+    }));
+
+  it("keeps the snapshot when no PUT is made or no path is given", () =>
+    withSnapshot(async (_dir, snap) => {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      await putChangedFiles("https://api.example.com", "", "W1", [], snap);
+      assert.equal(stub.calls.length, 0);
+      assert.ok(fs.existsSync(snap));
+      await putChangedFiles("https://api.example.com", "tok", "W1", []);
+      assert.equal(stub.calls.length, 1);
+      assert.ok(fs.existsSync(snap));
+    }));
+});
+
+describe("taskSkipsDiffUpload (W2998)", () => {
+  const mine = { TASK_ID: "42", TASK_IDENTIFIER: "W42" };
+
+  it("skips on false and 0 for this task", () => {
+    assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: "false" }), true);
+    assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: "0" }), true);
+  });
+
+  it("is case-insensitive and strips blanks and single quotes from both ends", () => {
+    for (const v of ["FALSE", "False", " false ", "'false'", "\tfalse\n", " '0' "]) {
+      assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: v }), true, v);
+    }
+  });
+
+  it("never strips the middle", () => {
+    for (const v of ["fal se", "fal'se", "0 0"]) {
+      assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: v }), false, v);
+    }
+  });
+
+  it("uploads for an absent, empty or other value", () => {
+    assert.equal(taskSkipsDiffUpload("42", { ...mine }), false);
+    assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: "" }), false);
+    assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: "  " }), false);
+    for (const v of ["true", "1", "no", "null"]) {
+      assert.equal(taskSkipsDiffUpload("42", { ...mine, TASK_NEEDS_REVIEW: v }), false, v);
+    }
+  });
+
+  it("uploads when the flag was cached for another task, or there is no target", () => {
+    assert.equal(taskSkipsDiffUpload("43", { ...mine, TASK_NEEDS_REVIEW: "false" }), false);
+    assert.equal(taskSkipsDiffUpload("", { ...mine, TASK_NEEDS_REVIEW: "false" }), false);
+    assert.equal(taskSkipsDiffUpload(undefined, { ...mine, TASK_NEEDS_REVIEW: "false" }), false);
+  });
+
+  it("recognises an identifier-style target as this task", () => {
+    assert.equal(taskSkipsDiffUpload("W42", { ...mine, TASK_NEEDS_REVIEW: "false" }), true);
+    assert.equal(taskSkipsDiffUpload("W43", { ...mine, TASK_NEEDS_REVIEW: "false" }), false);
+  });
+});
+
+describe("no-review gate in finalizeAfterDoing and the self-heal (W2998)", () => {
+  let stub: FetchStub | null = null;
+  afterEach(() => {
+    if (stub) {
+      stub.restore();
+      stub = null;
+    }
+  });
+
+  const command = `curl -X PATCH "https://api.example.com/api/tasks/42/complete" -H "Authorization: Bearer tok"`;
+
+  function repo(): { dir: string; base: string } {
+    const dir = mktemp();
+    gitInit(dir);
+    fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
+    const base = gitCommit(dir, "base");
+    fs.writeFileSync(path.join(dir, "a.txt"), "2\n");
+    return { dir, base };
+  }
+
+  for (const flag of ["false", "0", " 'False' "]) {
+    it(`finalize with TASK_NEEDS_REVIEW=${JSON.stringify(flag)}: no PUT, no snapshot, no state`, async () => {
+      const { dir, base } = repo();
+      try {
+        // A snapshot an earlier attempt left must be removed too.
+        fs.writeFileSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE), "[]");
+        stub = stubFetch(() => new Response("{}", { status: 200 }));
+        await finalizeAfterDoing({ cwd: dir, command, taskId: "42", baseRef: base, needsReview: flag });
+        assert.equal(stub.calls.length, 0);
+        assert.ok(!fs.existsSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE)));
+        assert.ok(!fs.existsSync(path.join(dir, DIFF_UPLOAD_STATE_FILE)));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const flag of ["true", undefined]) {
+    it(`finalize with TASK_NEEDS_REVIEW=${String(flag)}: PUTs the unchanged envelope and deletes the snapshot`, async () => {
+      const { dir, base } = repo();
+      try {
+        stub = stubFetch(() => new Response("{}", { status: 200 }));
+        await finalizeAfterDoing({ cwd: dir, command, taskId: "42", baseRef: base, needsReview: flag });
+        assert.equal(stub.calls.length, 1);
+        assert.equal(stub.calls[0].url, "https://api.example.com/api/tasks/42/changed_files");
+        assert.deepEqual(putPayload(stub.calls[0]).map((c) => c.path), ["a.txt"]);
+        assert.equal(readDiffUploadState(dir).httpCode, "200");
+        assert.ok(!fs.existsSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE)));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("finalize still uploads when the cached false belongs to another task", async () => {
+    const { dir, base } = repo();
+    try {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      await finalizeAfterDoing({ cwd: dir, command, taskId: "41", baseRef: base, needsReview: "false" });
+      assert.equal(stub.calls.length, 1);
+      assert.match(stub.calls[0].url, /\/api\/tasks\/42\/changed_files$/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finalize keeps the snapshot after a failed PUT", async () => {
+    const { dir, base } = repo();
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      stub = stubFetch(() => new Response("no", { status: 503 }));
+      await finalizeAfterDoing({ cwd: dir, command, taskId: "42", baseRef: base, needsReview: "true" });
+      assert.ok(fs.existsSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE)));
+    } finally {
+      console.error = originalError;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("self-heal with a no-review flag and no state file on record sends nothing", async () => {
+    const { dir, base } = repo();
+    try {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      await selfHealChangedFilesUpload({ cwd: dir, command, taskId: "42", baseRef: base, needsReview: "false" });
+      assert.equal(stub.calls.length, 0);
+      assert.ok(!fs.existsSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE)));
+      assert.ok(!fs.existsSync(path.join(dir, DIFF_UPLOAD_STATE_FILE)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("self-heal uploads when the server's before_review env says true over a cached false", async () => {
+    const { dir, base } = repo();
+    try {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      await selfHealChangedFilesUpload({
+        cwd: dir,
+        command,
+        taskId: "42",
+        baseRef: base,
+        needsReview: "false",
+        hookEnv: { TASK_NEEDS_REVIEW: "true" },
+      });
+      assert.equal(stub.calls.length, 1);
+      assert.ok(!fs.existsSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("self-heal skips when the server's before_review env says false over an absent cache flag", async () => {
+    const { dir, base } = repo();
+    try {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      await selfHealChangedFilesUpload({
+        cwd: dir,
+        command,
+        taskId: "42",
+        baseRef: base,
+        hookEnv: { TASK_ID: "42", TASK_NEEDS_REVIEW: "false" },
+      });
+      assert.equal(stub.calls.length, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("self-heal with an absent flag and no state re-uploads and deletes the snapshot", async () => {
+    const { dir, base } = repo();
+    try {
+      stub = stubFetch(() => new Response("{}", { status: 200 }));
+      await selfHealChangedFilesUpload({ cwd: dir, command, taskId: "42", baseRef: base });
+      assert.equal(stub.calls.length, 1);
+      assert.deepEqual(putPayload(stub.calls[0]).map((c) => c.path), ["a.txt"]);
+      assert.ok(!fs.existsSync(path.join(dir, CHANGED_FILES_SNAPSHOT_FILE)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("readFinalizerEnv — no-review gate fields (W2998)", () => {
+  it("reads TASK_NEEDS_REVIEW and TASK_IDENTIFIER, undefined when absent", () => {
+    const dir = mktemp();
+    try {
+      fs.writeFileSync(
+        path.join(dir, ".stride-env-cache"),
+        "TASK_ID='42'\nTASK_IDENTIFIER='W42'\nTASK_NEEDS_REVIEW='false'\n",
+      );
+      const env = readFinalizerEnv(dir);
+      assert.equal(env.needsReview, "false");
+      assert.equal(env.identifier, "W42");
+      fs.writeFileSync(path.join(dir, ".stride-env-cache"), "TASK_ID='42'\n");
+      assert.equal(readFinalizerEnv(dir).needsReview, undefined);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -68,6 +68,7 @@ import {
 import {
   responseHasAfterGoal,
   extractGoalEnvFromResult,
+  extractPhaseHookEnvFromResult,
   toolOutputCandidates,
 } from "./after-goal-detector.js";
 import {
@@ -89,6 +90,7 @@ import {
   TASK_ENV_KEYS,
   resolveClaimEnvCache,
   resolveFinalizeBeforeDoingEnv,
+  taskToEnv,
 } from "./env-cache.js";
 
 // Per-hook timeout budgets. after_doing runs the full quality-gate suite
@@ -119,8 +121,7 @@ export default function (pi: ExtensionAPI): void {
     // pre-gate call is gated to after_doing by the early return above, so it
     // never fires for before_doing/before_review/after_review/after_goal.
     try {
-      const { taskId, baseRef, trusted } = readFinalizerEnv(ctx.cwd);
-      await finalizeAfterDoing({ cwd: ctx.cwd, command, taskId, baseRef, trusted });
+      await finalizeAfterDoing({ cwd: ctx.cwd, command, ...readFinalizerEnv(ctx.cwd) });
     } catch {
       // intentional: never veto /complete on capture/upload failure
     }
@@ -137,8 +138,7 @@ export default function (pi: ExtensionAPI): void {
     // changes the gate itself produced (e.g. formatters) are captured. Fail-soft:
     // any error here must not block the agent's /complete curl.
     try {
-      const { taskId, baseRef, trusted } = readFinalizerEnv(ctx.cwd);
-      await finalizeAfterDoing({ cwd: ctx.cwd, command, taskId, baseRef, trusted });
+      await finalizeAfterDoing({ cwd: ctx.cwd, command, ...readFinalizerEnv(ctx.cwd) });
     } catch {
       // intentional: never veto /complete on capture/upload failure
     }
@@ -198,8 +198,14 @@ export default function (pi: ExtensionAPI): void {
     // fresh tool_result budget. Gated to before_review; fail-soft.
     if (hook === "before_review") {
       try {
-        const { taskId, baseRef, trusted } = readFinalizerEnv(ctx.cwd);
-        await selfHealChangedFilesUpload({ cwd: ctx.cwd, command, taskId, baseRef, trusted });
+        // (W2998) The server's before_review hook env overrides the cached
+        // TASK_NEEDS_REVIEW for the no-review gate — the server decides.
+        await selfHealChangedFilesUpload({
+          cwd: ctx.cwd,
+          command,
+          ...readFinalizerEnv(ctx.cwd),
+          hookEnv: extractPhaseHookEnvFromResult(event.content, event.details, "before_review"),
+        });
       } catch {
         // intentional: never disturb the already-succeeded /complete call
       }
@@ -703,28 +709,6 @@ function extractTaskObject(value: unknown): Record<string, unknown> | null {
   }
   if ("id" in obj) return obj;
   return null;
-}
-
-// Maps the env keys that derive from the claim API response. TASK_BASE_REF is
-// NOT here — it is computed locally from git at claim time (see captureBaseRef),
-// not read from the task object.
-const TASK_FIELD_MAP = {
-  TASK_ID: "id",
-  TASK_IDENTIFIER: "identifier",
-  TASK_TITLE: "title",
-  TASK_STATUS: "status",
-  TASK_COMPLEXITY: "complexity",
-  TASK_PRIORITY: "priority",
-} as const;
-
-function taskToEnv(task: Record<string, unknown>): TaskEnv {
-  const env: TaskEnv = {};
-  for (const [key, field] of Object.entries(TASK_FIELD_MAP)) {
-    const value = task[field];
-    if (value === undefined || value === null) continue;
-    env[key as keyof typeof TASK_FIELD_MAP] = String(value);
-  }
-  return env;
 }
 
 function formatBlockReason(result: HookResult): string {

@@ -46,6 +46,10 @@ On every successful `after_doing`, `hook-bridge` runs the equivalent of the main
 
 The agent therefore does **not** assemble a `changed_files` field, does **not** inline `cat .stride-changed-files.json`, and does **not** read `.stride_auth.md`. Everything required for the upload comes from the intercepted curl or the env cache.
 
+**When no diff is sent (W2998, a port of stride W2993).** A task that needs no review sends no diff at all. When `TASK_NEEDS_REVIEW` is `false` (or `0`, in any case) `hook-bridge` captures nothing, writes no `.stride-changed-files.json` (and removes one an earlier attempt left), makes no `PUT /api/tasks/:id/changed_files`, and writes no upload-state record — in `after_doing` and in the `before_review` self-heal alike. The flag is read only from the claim env cache (`.stride-env-cache`, written from the claim response's `needs_review`) or from the server's hook env for `before_review`, which overrides the cache; never from task text. It is honoured only when the cached `TASK_ID` (or `TASK_IDENTIFIER`, for an identifier `/complete` URL) is the task being completed, so a flag a nested or stale claim left for another task never silences this one's upload. An **absent** or empty flag is not `false`: an older server never sends it, so `hook-bridge` uploads as before and the server's own discard rule decides.
+
+**The snapshot is removed after a successful upload (W2998, a port of stride W2993).** Once the `PUT` returns 2xx the server holds the diff, so `hook-bridge` deletes `.stride-changed-files.json` rather than leaving a copy of the diff in the working tree. After a failure (a non-2xx, or a transport failure) the file is kept for the `before_review` retry. Step 3 above therefore leaves the file only until the upload lands.
+
 Because `hook-bridge` runs the real hooks, you supply placeholder values for `after_doing_result` and `before_review_result` in the `/complete` payload. The API requires the fields to be present; the extension does the actual execution:
 
 ```json

@@ -7,6 +7,7 @@ import * as path from "node:path";
 import {
   type CanonicalReader,
   extractGoalEnvFromResult,
+  extractPhaseHookEnvFromResult,
   responseHasAfterGoal,
   toolOutputCandidates,
 } from "./after-goal-detector.ts";
@@ -204,5 +205,70 @@ describe("detection edge cases (W1644)", () => {
   it("a completely absent hooks array is not a false positive", () => {
     const reader: CanonicalReader = () => JSON.stringify({ data: {}, ok: true });
     assert.equal(responseHasAfterGoal(TRUNCATED, { output: TRUNCATED }, reader), false);
+  });
+});
+
+describe("extractPhaseHookEnvFromResult (W2998)", () => {
+  const completeResponse = JSON.stringify({
+    data: { id: 7 },
+    hooks: [
+      { name: "after_doing", env: { TASK_NEEDS_REVIEW: "false" } },
+      {
+        name: "before_review",
+        env: {
+          TASK_ID: "7",
+          TASK_NEEDS_REVIEW: "true",
+          TASK_BASE_REF: "deadbeef",
+          COUNT: 3,
+          FLAG: false,
+          NESTED: { a: 1 },
+          "bad-key": "x",
+        },
+      },
+    ],
+  });
+
+  it("returns the named phase's env, stringifying scalars", () => {
+    const env = extractPhaseHookEnvFromResult(completeResponse, undefined, "before_review");
+    assert.equal(env.TASK_NEEDS_REVIEW, "true");
+    assert.equal(env.TASK_ID, "7");
+    assert.equal(env.COUNT, "3");
+    assert.equal(env.FLAG, "false");
+  });
+
+  it("drops the local base keys, objects and invalid keys", () => {
+    const env = extractPhaseHookEnvFromResult(completeResponse, undefined, "before_review");
+    assert.equal("TASK_BASE_REF" in env, false);
+    assert.equal("NESTED" in env, false);
+    assert.equal("bad-key" in env, false);
+  });
+
+  it("prefers details.output and peels the {stdout} wrapper", () => {
+    const wrapped = JSON.stringify({ stdout: completeResponse });
+    const env = extractPhaseHookEnvFromResult("not json", { output: wrapped }, "before_review");
+    assert.equal(env.TASK_NEEDS_REVIEW, "true");
+  });
+
+  it("reads a single hook object as well as a hooks array", () => {
+    const single = JSON.stringify({
+      hook: { name: "before_review", env: { TASK_NEEDS_REVIEW: "false" } },
+    });
+    assert.equal(
+      extractPhaseHookEnvFromResult(single, undefined, "before_review").TASK_NEEDS_REVIEW,
+      "false",
+    );
+  });
+
+  it("returns {} when there is no matching entry, no env, or no JSON", () => {
+    assert.deepEqual(extractPhaseHookEnvFromResult(completeResponse, undefined, "after_review"), {});
+    assert.deepEqual(
+      extractPhaseHookEnvFromResult(
+        JSON.stringify({ hooks: [{ name: "before_review" }] }),
+        undefined,
+        "before_review",
+      ),
+      {},
+    );
+    assert.deepEqual(extractPhaseHookEnvFromResult("truncated {", undefined, "before_review"), {});
   });
 });

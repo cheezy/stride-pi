@@ -15,6 +15,10 @@ export const TASK_ENV_KEYS = [
   "TASK_STATUS",
   "TASK_COMPLEXITY",
   "TASK_PRIORITY",
+  // (W2998, port of stride W2993) The claim response's needs_review, as the
+  // string "true"/"false". The changed_files no-review gate reads it; absent
+  // (an older server) means upload.
+  "TASK_NEEDS_REVIEW",
   "TASK_BASE_REF",
   // (D142) Marks a TASK_BASE_REF written by the post-before_doing capture (the
   // task branch point by construction). resolveSnapshotBase's branch-point rule
@@ -86,4 +90,31 @@ export function resolveFinalizeBeforeDoingEnv(
     ...identity
   } = existing;
   return { ...identity, TASK_BASE_REF: baseRef, TASK_BASE_REF_TRUSTED: "1" };
+}
+
+// Maps the env keys that derive from the claim API response. (W2998: moved
+// here from index.ts so the claim-time mapping, including TASK_NEEDS_REVIEW,
+// is unit-testable without the Pi runtime.) TASK_BASE_REF is
+// NOT here — it is computed locally from git at claim time (see captureBaseRef),
+// not read from the task object.
+export const TASK_FIELD_MAP = {
+  TASK_ID: "id",
+  TASK_IDENTIFIER: "identifier",
+  TASK_TITLE: "title",
+  TASK_STATUS: "status",
+  TASK_COMPLEXITY: "complexity",
+  TASK_PRIORITY: "priority",
+  // (W2998) Boolean needs_review → "true"/"false" via String(); the
+  // changed_files no-review gate reads it. Absent/null stays absent (upload).
+  TASK_NEEDS_REVIEW: "needs_review",
+} as const;
+
+export function taskToEnv(task: Record<string, unknown>): TaskEnv {
+  const env: TaskEnv = {};
+  for (const [key, field] of Object.entries(TASK_FIELD_MAP)) {
+    const value = task[field];
+    if (value === undefined || value === null) continue;
+    env[key as keyof typeof TASK_FIELD_MAP] = String(value);
+  }
+  return env;
 }

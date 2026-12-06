@@ -343,11 +343,22 @@ export function extractToken(command: string): string | null {
   return match ? match[1] : null;
 }
 
+/**
+ * PUT the changed-files list to `/api/tasks/:id/changed_files`. Returns the
+ * HTTP status, or `0` for missing prerequisites or a transport failure.
+ *
+ * (W2998, port of stride W2993) When `snapshotPath` is given, the local
+ * `.stride-changed-files.json` snapshot is deleted after a 2xx — the server
+ * holds the diff by then, so the working-tree copy has done its job. It is
+ * kept on every other outcome (transport failure `0`, any non-2xx) so the
+ * before_review retry still has it. Doing it here covers both callers.
+ */
 export async function putChangedFiles(
   apiBase: string,
   token: string,
   taskId: string,
   files: ChangedFile[],
+  snapshotPath?: string,
 ): Promise<number> {
   if (!apiBase || !token || !taskId) return 0;
   const url = `${apiBase.replace(/\/+$/, "")}/api/tasks/${taskId}/changed_files`;
@@ -380,6 +391,13 @@ export async function putChangedFiles(
       console.error(
         `stride-hook: changed_files upload failed (HTTP ${resp.status}) for task ${taskId}`,
       );
+    } else if (snapshotPath) {
+      // (W2998) 2xx: the server has the diff — drop the local copy.
+      try {
+        fs.rmSync(snapshotPath, { force: true });
+      } catch {
+        // best-effort: a leftover snapshot is gitignored and cleared at claim
+      }
     }
     return resp.status;
   } catch {
@@ -387,6 +405,44 @@ export async function putChangedFiles(
     console.error(`stride-hook: changed_files upload failed for task ${taskId}`);
     return 0;
   }
+}
+
+/**
+ * (W2998, port of stride W2993 `task_skips_diff_upload`) Decide whether the
+ * changed_files capture and upload are skipped for the task being completed.
+ * A task that needs no review has no reviewer to read its diff, so no diff is
+ * captured or sent.
+ *
+ * Skips ONLY when the server-written `TASK_NEEDS_REVIEW` (the env cache from
+ * the claim response, optionally overlaid with the server's hook env for the
+ * phase — never task text) normalises to `false` or `0` AND that flag belongs
+ * to `targetTaskId`, the task being completed (the /complete URL's id, or the
+ * env-cache fallback). Normalising strips blanks and single quotes from BOTH
+ * ENDS ONLY, never the middle, then lower-cases.
+ *
+ * Everything else means upload: an absent or empty flag (an older server never
+ * sends it — treating absent as false would be a guess), any other value, and a
+ * flag cached for another task (the cache holds one last-write-wins flag, so
+ * after a nested or stale claim it can be another task's).
+ *
+ * "Belongs to" compares the target against the cached `TASK_ID` — the stride
+ * reference's check — and also against the cached `TASK_IDENTIFIER`, because
+ * this port's taskIdFromCommand also accepts an identifier URL (`W42`, D309)
+ * while TASK_ID is numeric. Both values are written by the same claim as the
+ * flag, so either match proves the flag is this task's. Pure; never throws.
+ */
+export function taskSkipsDiffUpload(
+  targetTaskId: string | null | undefined,
+  env: Record<string, string | undefined>,
+): boolean {
+  const raw = env.TASK_NEEDS_REVIEW;
+  if (!raw) return false;
+  if (!targetTaskId) return false;
+  if (env.TASK_ID !== targetTaskId && env.TASK_IDENTIFIER !== targetTaskId) {
+    return false;
+  }
+  const v = raw.replace(/^[ \t\n\r\v\f']+|[ \t\n\r\v\f']+$/g, "").toLowerCase();
+  return v === "false" || v === "0";
 }
 
 export const CHANGED_FILES_SNAPSHOT_FILE = ".stride-changed-files.json";
@@ -575,6 +631,34 @@ export interface FinalizeOptions {
    * base this claim's post-before_doing capture wrote, exempt from the trust
    * guard's branch-point rule. */
   trusted?: boolean;
+  /** (W2998) The cached `TASK_NEEDS_REVIEW` written from the claim response —
+   * the no-review gate's flag. Absent means upload. */
+  needsReview?: string;
+  /** (W2998) The cached `TASK_IDENTIFIER`, so the gate also recognises an
+   * identifier-style /complete URL (`W42`) as this task. */
+  identifier?: string;
+  /** (W2998) The server's hook env for the phase (before_review), overlaid on
+   * the cache for the gate — the server decides. Only TASK_NEEDS_REVIEW,
+   * TASK_ID and TASK_IDENTIFIER are read from it. */
+  hookEnv?: Record<string, string | undefined>;
+}
+
+/**
+ * (W2998) The env the no-review gate reads: the cached claim values, with the
+ * server's phase hook env (when supplied) overriding them key by key.
+ */
+function gateEnv(opts: FinalizeOptions): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    TASK_ID: opts.taskId,
+    TASK_IDENTIFIER: opts.identifier,
+    TASK_NEEDS_REVIEW: opts.needsReview,
+  };
+  const hook = opts.hookEnv ?? {};
+  for (const key of ["TASK_ID", "TASK_IDENTIFIER", "TASK_NEEDS_REVIEW"]) {
+    const value = hook[key];
+    if (typeof value === "string" && value !== "") env[key] = value;
+  }
+  return env;
 }
 
 /**
@@ -618,6 +702,19 @@ export async function finalizeAfterDoing(opts: FinalizeOptions): Promise<void> {
   // the dependency on the claim having seeded the cache with the correct id.
   const targetId = taskIdFromCommand(command) || opts.taskId;
 
+  // (W2998, port of stride W2993) A task that needs no review sends no diff:
+  // no base resolution, no capture, no snapshot file (remove one an earlier
+  // attempt left), no PUT and no upload-state record. The flag comes only
+  // from the server-written env cache, and an absent flag means upload.
+  if (taskSkipsDiffUpload(targetId, gateEnv(opts))) {
+    try {
+      fs.rmSync(path.join(cwd, CHANGED_FILES_SNAPSHOT_FILE), { force: true });
+    } catch {
+      // best-effort; a leftover snapshot is gitignored and cleared at claim
+    }
+    return;
+  }
+
   // (D142) Resolve the snapshot base through the trust guard once per task
   // window — the early pre-gate capture records it, later refreshes reuse it.
   const snapBase = resolveWindowBase(opts, targetId ?? "", readDiffUploadState(cwd));
@@ -636,7 +733,14 @@ export async function finalizeAfterDoing(opts: FinalizeOptions): Promise<void> {
   const token = extractToken(command);
   if (!apiBase || !token) return;
 
-  const code = await putChangedFiles(apiBase, token, targetId, snapshot);
+  // (W2998) A 2xx deletes the snapshot inside the helper.
+  const code = await putChangedFiles(
+    apiBase,
+    token,
+    targetId,
+    snapshot,
+    path.join(cwd, CHANGED_FILES_SNAPSHOT_FILE),
+  );
   recordDiffUploadState(cwd, targetId, code, snapBase);
 }
 
@@ -667,6 +771,13 @@ export async function selfHealChangedFilesUpload(
   const targetId = taskIdFromCommand(command) || opts.taskId;
   if (!targetId) return;
 
+  // (W2998, port of stride W2993) No diff for a no-review task. Not optional:
+  // the skipped finalize wrote no upload-state record, and a missing record
+  // otherwise reads as a failed upload, so the retry below would capture and
+  // send the diff anyway. The server's before_review hook env overrides the
+  // cache, so a cached `false` with a server `true` still uploads.
+  if (taskSkipsDiffUpload(targetId, gateEnv(opts))) return;
+
   // Already healthy? A recorded 2xx for this exact task means the after_doing
   // upload landed — nothing to heal, and we must not overwrite the snapshot.
   const state = readDiffUploadState(cwd);
@@ -695,7 +806,13 @@ export async function selfHealChangedFilesUpload(
 
   writeSnapshot(cwd, snapshot);
 
-  const code = await putChangedFiles(apiBase, token, targetId, snapshot);
+  const code = await putChangedFiles(
+    apiBase,
+    token,
+    targetId,
+    snapshot,
+    path.join(cwd, CHANGED_FILES_SNAPSHOT_FILE),
+  );
   recordDiffUploadState(cwd, targetId, code, snapBase);
 
   // W1658: fail loud on a terminal upload failure. The before_review self-heal
@@ -723,7 +840,8 @@ export async function selfHealChangedFilesUpload(
 const ENV_CACHE_FILE = ".stride-env-cache";
 
 /**
- * Reads the env cache file directly and returns TASK_ID and TASK_BASE_REF.
+ * Reads the env cache file directly and returns TASK_ID and TASK_BASE_REF,
+ * plus (W2998) TASK_NEEDS_REVIEW and TASK_IDENTIFIER for the no-review gate.
  * Mirrors loadEnvCache in index.ts but is intentionally independent — the
  * caller does not need TASK_BASE_REF to be in TASK_ENV_KEYS, and a missing
  * file or missing keys degrades to undefined rather than throwing.
@@ -732,22 +850,31 @@ export function readFinalizerEnv(cwd: string): {
   taskId: string | undefined;
   baseRef: string | undefined;
   trusted: boolean;
+  needsReview: string | undefined;
+  identifier: string | undefined;
 } {
+  const empty = {
+    taskId: undefined,
+    baseRef: undefined,
+    trusted: false,
+    needsReview: undefined,
+    identifier: undefined,
+  };
   const file = path.join(cwd, ENV_CACHE_FILE);
-  if (!fs.existsSync(file)) {
-    return { taskId: undefined, baseRef: undefined, trusted: false };
-  }
+  if (!fs.existsSync(file)) return empty;
 
   let text: string;
   try {
     text = fs.readFileSync(file, "utf-8");
   } catch {
-    return { taskId: undefined, baseRef: undefined, trusted: false };
+    return empty;
   }
 
   let taskId: string | undefined;
   let baseRef: string | undefined;
   let trusted = false;
+  let needsReview: string | undefined;
+  let identifier: string | undefined;
   for (const line of text.split("\n")) {
     const match = line.match(/^([A-Z_][A-Z0-9_]*)='((?:[^'\\]|\\.)*)'$/);
     if (!match) continue;
@@ -757,6 +884,10 @@ export function readFinalizerEnv(cwd: string): {
     // (D142) TASK_BASE_REF_TRUSTED marks a base this claim's post-before_doing
     // capture wrote — exempt from resolveSnapshotBase's branch-point rule.
     else if (match[1] === "TASK_BASE_REF_TRUSTED") trusted = value === "1";
+    // (W2998) The claim response's needs_review — the no-review gate's flag —
+    // and the identifier the gate also matches an identifier URL against.
+    else if (match[1] === "TASK_NEEDS_REVIEW") needsReview = value;
+    else if (match[1] === "TASK_IDENTIFIER") identifier = value;
   }
-  return { taskId, baseRef, trusted };
+  return { taskId, baseRef, trusted, needsReview, identifier };
 }

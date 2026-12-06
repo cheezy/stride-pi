@@ -40,6 +40,8 @@ import {
 import {
   resolveClaimEnvCache,
   resolveFinalizeBeforeDoingEnv,
+  taskToEnv,
+  TASK_ENV_KEYS,
   type TaskEnv,
 } from "./env-cache.ts";
 import { LOOP_STATE_FILE, clearLoopState } from "./loop-state.ts";
@@ -697,5 +699,50 @@ describe("attachments wiring (W2532)", () => {
     assert.ok(call > 0, "the call reads event.content and event.details");
     assert.ok(call > source.indexOf("writeClaimDirtyBaseline(ctx.cwd"), "it runs after the section's finalize");
     assert.ok(call > source.lastIndexOf("const result = await runHook(hook, ctx)"), "it runs after runHook");
+  });
+});
+
+describe("taskToEnv — TASK_NEEDS_REVIEW from the claim response (W2998)", () => {
+  it("caches needs_review=false as the string \"false\"", () => {
+    const env = taskToEnv({ id: 7, identifier: "W7", needs_review: false });
+    assert.equal(env.TASK_NEEDS_REVIEW, "false");
+    assert.equal(env.TASK_ID, "7");
+    assert.equal(env.TASK_IDENTIFIER, "W7");
+  });
+
+  it("caches needs_review=true as the string \"true\"", () => {
+    assert.equal(taskToEnv({ id: 7, needs_review: true }).TASK_NEEDS_REVIEW, "true");
+  });
+
+  it("leaves the flag absent when the server sends none (an older server)", () => {
+    assert.equal("TASK_NEEDS_REVIEW" in taskToEnv({ id: 7 }), false);
+    assert.equal("TASK_NEEDS_REVIEW" in taskToEnv({ id: 7, needs_review: null }), false);
+  });
+
+  it("is a persisted env-cache key, so the claim writes it beside TASK_ID", () => {
+    assert.ok((TASK_ENV_KEYS as readonly string[]).includes("TASK_NEEDS_REVIEW"));
+    const resolved = resolveClaimEnvCache(taskToEnv({ id: 7, needs_review: false }), {
+      TASK_ID: "6",
+      TASK_NEEDS_REVIEW: "true",
+    });
+    assert.equal(resolved?.TASK_NEEDS_REVIEW, "false");
+    assert.equal(resolved?.TASK_ID, "7");
+  });
+
+  it("drops a previous task's flag when the new claim parses without one", () => {
+    const resolved = resolveClaimEnvCache(taskToEnv({ id: 8 }), {
+      TASK_ID: "7",
+      TASK_NEEDS_REVIEW: "false",
+    });
+    assert.equal(resolved?.TASK_ID, "8");
+    assert.equal(resolved?.TASK_NEEDS_REVIEW, undefined);
+  });
+
+  it("keeps the flag when the post-before_doing base capture rewrites the cache", () => {
+    const after = resolveFinalizeBeforeDoingEnv("abc123", {
+      TASK_ID: "7",
+      TASK_NEEDS_REVIEW: "false",
+    });
+    assert.equal(after?.TASK_NEEDS_REVIEW, "false");
   });
 });

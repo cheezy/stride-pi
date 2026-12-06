@@ -112,6 +112,52 @@ function parsePayload(raw: string): unknown {
 }
 
 /**
+ * (W2998, port of stride W2993) Extract the env the server bundled with the
+ * named phase's hook entry (e.g. `before_review` on a /complete response), so
+ * the changed_files no-review gate can let the server's TASK_NEEDS_REVIEW
+ * override the cached one. Scans the tool-output candidates only — the
+ * canonical file is captured after the self-heal runs, so it could still hold
+ * a previous call's payload. Looks in the `hooks` array and a single `hook`
+ * object. Copies string values verbatim and booleans/numbers via String();
+ * drops invalid and prototype-pollution keys, the locally computed
+ * TASK_BASE_REF / TASK_BASE_REF_TRUSTED, and anything else. Returns `{}` when
+ * there is no matching entry or env block — never throws.
+ */
+export function extractPhaseHookEnvFromResult(
+  content: string,
+  details: unknown,
+  hookName: string,
+): Record<string, string> {
+  for (const raw of toolOutputCandidates(content, details)) {
+    const payload = parsePayload(raw);
+    if (!payload || typeof payload !== "object") continue;
+    const root = payload as { hooks?: unknown; hook?: unknown };
+    const entries: unknown[] = Array.isArray(root.hooks) ? [...root.hooks] : [];
+    if (root.hook && typeof root.hook === "object" && !Array.isArray(root.hook)) {
+      entries.push(root.hook);
+    }
+    const entry = entries.find(
+      (h) => h && typeof h === "object" && (h as { name?: unknown }).name === hookName,
+    );
+    if (!entry) continue;
+    const env = (entry as { env?: unknown }).env;
+    if (!env || typeof env !== "object" || Array.isArray(env)) return {};
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(env as Record<string, unknown>)) {
+      if (PROTO_POLLUTION_KEYS.has(key)) continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      if (key === "TASK_BASE_REF" || key === "TASK_BASE_REF_TRUSTED") continue;
+      if (typeof value === "string") result[key] = value;
+      else if (typeof value === "number" || typeof value === "boolean") {
+        result[key] = String(value);
+      }
+    }
+    return result;
+  }
+  return {};
+}
+
+/**
  * Find the first `after_goal` entry in the response's `hooks` array,
  * scanning candidates in priority order. Returns the entry object (which
  * may carry an `env` block) or null when no after_goal entry is present.
