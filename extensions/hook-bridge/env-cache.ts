@@ -25,6 +25,13 @@ export const TASK_ENV_KEYS = [
   // skips a marked base so a workflow that pushes its own task commits before
   // completing stays safe.
   "TASK_BASE_REF_TRUSTED",
+  // (W3254, port of stride W3188) The claim response's root claim_id, which
+  // the heartbeat posts. Written only from this claim's own output (see
+  // applyClaimLiveness); no claim id means no heartbeat.
+  "TASK_CLAIM_ID",
+  // (W3254) The server's before_doing AGENT_NAME, sent as the heartbeat's
+  // agent_name. stride's cache carries it the same way.
+  "AGENT_NAME",
 ] as const;
 
 export type TaskEnv = Partial<Record<(typeof TASK_ENV_KEYS)[number], string>>;
@@ -62,12 +69,84 @@ export function resolveClaimEnvCache(
   }
   // Empty parse: keep the existing TASK_ identity lines (a later completion can
   // still recover TASK_ID) but strip the inherited base + trust marker.
+  // (W3254) Also strip TASK_CLAIM_ID and AGENT_NAME, as stride's keep_key
+  // does: this claim could not be read, so a surviving claim id would belong
+  // to the claim this one replaced, and the heartbeat would post for it.
   const {
     TASK_BASE_REF: _existingBase,
     TASK_BASE_REF_TRUSTED: _existingTrust,
+    TASK_CLAIM_ID: _existingClaim,
+    AGENT_NAME: _existingAgent,
     ...identity
   } = existing;
   return Object.keys(identity).length > 0 ? identity : null;
+}
+
+/**
+ * (W3254) Add the claim's TASK_CLAIM_ID and AGENT_NAME (from
+ * claimLivenessFromOutput) to the env {@link resolveClaimEnvCache} decided to
+ * write. Only on the parsed branch — when that env names the claimed task —
+ * so an empty parse never gains a claim id. An empty value adds nothing.
+ * Pure: never mutates its arguments.
+ */
+export function applyClaimLiveness(
+  resolved: TaskEnv | null,
+  parsedTaskEnv: TaskEnv,
+  liveness: { claimId: string; agentName: string },
+): TaskEnv | null {
+  if (!resolved || Object.keys(parsedTaskEnv).length === 0) return resolved;
+  const out: TaskEnv = { ...resolved };
+  if (liveness.claimId) out.TASK_CLAIM_ID = liveness.claimId;
+  if (liveness.agentName) out.AGENT_NAME = liveness.agentName;
+  return out;
+}
+
+/**
+ * (W3254) Parse the shell-quoted env cache (`KEY='value'` records, with `\'`
+ * and `\\` escapes, as writeEnvCache writes them). Quote-aware across lines,
+ * as stride's awk reader is: a record starts only at the beginning of a line
+ * that is outside an open value, so a line inside a multi-line value (a task
+ * title) that looks like `TASK_ID='…'` is never read as a key. A line that is
+ * not a record is skipped; an unterminated value ends the parse; the last
+ * record of a key wins. Every key found is returned — callers filter.
+ */
+export function parseEnvCacheText(text: string): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  const head = /([A-Z_][A-Z0-9_]*)='/y;
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    head.lastIndex = i;
+    const m = head.exec(text);
+    if (m) {
+      let j = head.lastIndex;
+      let value = "";
+      let closed = false;
+      while (j < n) {
+        const c = text[j];
+        if (c === "\\" && j + 1 < n) {
+          value += text[j + 1];
+          j += 2;
+        } else if (c === "'") {
+          closed = true;
+          j += 1;
+          break;
+        } else {
+          value += c;
+          j += 1;
+        }
+      }
+      if (!closed) break;
+      const eol = text.indexOf("\n", j);
+      const rest = text.slice(j, eol === -1 ? n : eol).replace(/\r$/, "");
+      if (rest === "") out[m[1]] = value;
+      i = eol === -1 ? n : eol + 1;
+      continue;
+    }
+    const eol = text.indexOf("\n", i);
+    i = eol === -1 ? n : eol + 1;
+  }
+  return out;
 }
 
 /**

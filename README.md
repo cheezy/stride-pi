@@ -262,6 +262,18 @@ After a completion that recorded `needs_review: false`, the bridge injects one m
 
 Because Pi supplies no `stop_hook_active` equivalent, the only bound is a counter the extension keeps at `.stride/.pi-advisory-continuations` (already covered by the `.stride/` gitignore entry), keyed on the completed task and defaulting to **two** injections per unfollowed completion. Set `STRIDE_PI_ADVISORY_MAX` to an unsigned decimal to change it; anything else is ignored and the default stands. The injected message names a task identifier only — never a token, a URL, or a response body — and an identifier that is not identifier-shaped is refused outright rather than cleaned up, because it lands in a prompt.
 
+### Claim heartbeat and the stop message
+
+While a task is claimed, the hook-bridge tells the Stride server the agent is still working on it, so the board does not mark a busy agent stuck after 30 minutes and the server keeps extending the claim. This is the port of stride 1.95.0 (W3188, W3189); the cross-port contract is `stride/docs/porting-live-reporting.md`, and [SECURITY.md](SECURITY.md) lists exactly what is sent.
+
+- **When.** From Pi's `tool_call` and `tool_result` events on every tool call (not only `bash`), at most once a minute, and between the commands of a `.stride.md` section (never before its first command) once the last post is more than 60 seconds old. A single command that runs longer than 60 seconds sends nothing until it ends.
+- **What.** `POST /api/tasks/<id>/activity` to the API URL in `.stride_auth.md`, with the claim id the claim response carried, the agent name and this extension's name and version. The claim writes both to `.stride-env-cache` as `TASK_CLAIM_ID` and `AGENT_NAME`, so hook commands now see them too. Nothing from the tool input, a hook's output or the task is sent. An older server sends no claim id, so nothing goes out; a server with no activity route answers 404, which is logged once.
+- **Never in the way.** The post runs in the background with a 2-second limit and is never awaited; a failure is written to `.stride/heartbeat.log` and never fails or slows a tool call or a hook.
+- **The stop message.** When a heartbeat gets a 409 with `claim_released`, `claim_expired` or `not_claim_holder`, the heartbeat stops for that claim and the fixed line `this task is no longer yours - stop and run the next-task step` is added, once, to the next ordinary tool result, so the agent stops working a task that is no longer its own. Nothing from the server's response is added to it. Any other 409 stops the heartbeat with no message.
+- **Turning it off.** Set `STRIDE_LIVE_REPORTING` to `0`, `false`, `off` or `no`, or put a line `live_reporting: off` in `.stride.md` outside a code fence.
+
+**What this runtime cannot do as stride does.** Pi's `tool_result` has no separate `additionalContext` and `systemMessage` fields, so the stop message is appended to the next tool result as one more text block; it reaches the model, and the user sees it in that result rather than as a separate notice. It is never attached to a Stride API call's output (anything under `/api/tasks` or `/api/agent`, whose reply the agent parses as JSON) or to a result with no text; it waits on disk for the next usable result. Pi fires `tool_result` for a failed tool call too, so the message can arrive on a failed call, where stride waits for the next successful one. stride-pi has no PowerShell twin.
+
 ### Continuous mode (optional)
 
 By default the workflow stops when the Ready column is empty or a completed task waits for human review. **Continuous mode** keeps it going: it waits for a new task, or for the review decision, and carries on without your input.

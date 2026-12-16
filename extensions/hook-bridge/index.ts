@@ -35,7 +35,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { isToolCallEventType, isBashToolResult } from "@mariozechner/pi-coding-agent";
 
@@ -78,16 +79,21 @@ import {
 } from "./after-goal-status.js";
 import { runAfterGoalAndCleanup } from "./after-goal-runner.js";
 import { downloadClaimAttachments } from "./attachments.js";
+import { type HookResult, formatHookResultJson } from "./hook-result.js";
+import { runHookCommands } from "./hook-runner.js";
 import {
-  type CommandOutput,
-  type HookResult,
-  COMMAND_OUTPUT_TAIL_LINES,
-  formatHookResultJson,
-  tailLines,
-} from "./hook-result.js";
+  appendStopNotice,
+  claimLivenessFromOutput,
+  isStrideApiCommand,
+  maybeHeartbeat,
+  type HeartbeatDeps,
+} from "./heartbeat.js";
+import { readInstalledVersion } from "./check-plugin-current.js";
 import {
   type TaskEnv,
   TASK_ENV_KEYS,
+  applyClaimLiveness,
+  parseEnvCacheText,
   resolveClaimEnvCache,
   resolveFinalizeBeforeDoingEnv,
   taskToEnv,
@@ -106,9 +112,51 @@ const HOOK_TIMEOUTS_MS: Record<StrideHookName, number> = {
   after_review: 60_000,
   after_goal: 60_000,
 };
-const KILL_GRACE_MS = 5_000;
+
+// (W3254) This extension's own version, for the heartbeat's `client` field.
+// Read once at load; null (no `client` sent) when it cannot be read.
+const HEARTBEAT_PLUGIN_VERSION: string | null = (() => {
+  try {
+    return readInstalledVersion(path.dirname(fileURLToPath(import.meta.url)))?.version ?? null;
+  } catch {
+    return null;
+  }
+})();
+
+function heartbeatDeps(cwd: string): HeartbeatDeps {
+  return {
+    root: cwd,
+    env: process.env,
+    now: Date.now,
+    fetch: globalThis.fetch,
+    pluginVersion: HEARTBEAT_PLUGIN_VERSION,
+  };
+}
+
+/**
+ * (W3254) Fire the claim heartbeat and never wait for it. maybeHeartbeat is
+ * synchronous up to its stamp write and returns the in-flight post, which is
+ * deliberately not awaited: a hanging server must never slow a tool call or a
+ * hook. This is the only place the real fetch is handed to the heartbeat.
+ */
+function fireHeartbeat(cwd: string): void {
+  try {
+    maybeHeartbeat(heartbeatDeps(cwd))?.then(undefined, () => {});
+  } catch {
+    // never fatal to the tool call
+  }
+}
 
 export default function (pi: ExtensionAPI): void {
+  // (W3254) The claim heartbeat on every tool call, of every tool, registered
+  // ahead of the bash-only handler below so its early returns cannot skip it,
+  // and before the after_doing gate can hold the call for minutes. Pi does not
+  // catch a throwing tool_call handler, so this one cannot throw.
+  pi.on("tool_call", (_event, ctx) => {
+    fireHeartbeat(ctx.cwd);
+    return undefined;
+  });
+
   pi.on("tool_call", async (event, ctx) => {
     if (!isToolCallEventType("bash", event)) return;
     const command = event.input.command;
@@ -164,7 +212,13 @@ export default function (pi: ExtensionAPI): void {
       // (W2607) The identity the cache held BEFORE this claim, so the claim can
       // delete the previous task's file once the cache no longer names it.
       const priorEnv = loadEnvCache(ctx.cwd);
-      const resolved = resolveClaimEnvCache(taskEnv, priorEnv);
+      // (W3254) TASK_CLAIM_ID and AGENT_NAME come from this claim's own
+      // output, and only when it names the task just parsed.
+      const resolved = applyClaimLiveness(
+        resolveClaimEnvCache(taskEnv, priorEnv),
+        taskEnv,
+        claimLivenessFromOutput(event.content, event.details, taskEnv.TASK_ID),
+      );
       if (resolved) writeEnvCache(ctx.cwd, resolved);
       runClaimSteps({
         clearPriorTask: () => {
@@ -328,6 +382,24 @@ export default function (pi: ExtensionAPI): void {
     });
   });
 
+  // (W3254) The stop notice and the claim heartbeat after every tool call, of
+  // every tool. Registered AFTER the bridge's tool_result handler, so the
+  // bridge parses unmodified output and a claim in this same call has already
+  // written its new TASK_CLAIM_ID (a notice for the old claim is then dropped).
+  // The notice is delivered before the heartbeat's due and opt-out checks. The
+  // bash command is read only to keep the notice off a Stride API call's JSON;
+  // the heartbeat itself is never given the tool input.
+  pi.on("tool_result", (event, ctx) => {
+    try {
+      const command = isBashToolResult(event) ? readBashCommand(event.input) : null;
+      const content = appendStopNotice(ctx.cwd, event.content, isStrideApiCommand(command));
+      fireHeartbeat(ctx.cwd);
+      return content ? { content: content as typeof event.content } : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+
   // (W2151) Advisory loop continuation.
   //
   // NOT a gate, and not a weaker version of one: `turn_end` and `agent_end`
@@ -387,143 +459,11 @@ async function runHook(
   if (commands.length === 0) return null;
 
   const env = buildHookEnv(ctx.cwd, hook, extraEnv);
-  return runHookCommands(hook, commands, ctx.cwd, env, ctx.signal, HOOK_TIMEOUTS_MS[hook]);
-}
-
-async function runHookCommands(
-  hook: StrideHookName,
-  commands: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  signal: AbortSignal | undefined,
-  hookTimeoutMs: number,
-): Promise<HookResult> {
-  const start = Date.now();
-  const outputParts: string[] = [];
-  const commandsOutput: CommandOutput[] = [];
-
-  for (const command of commands) {
-    const remaining = hookTimeoutMs - (Date.now() - start);
-    if (remaining <= 0) {
-      return {
-        hook,
-        success: false,
-        exitCode: 124,
-        output: outputParts.join("\n"),
-        failedCommand: command,
-        durationMs: Date.now() - start,
-      };
-    }
-
-    const step = await runOneCommand(command, cwd, env, remaining, signal);
-    if (step.output) outputParts.push(`$ ${command}\n${step.output}`);
-    // Record this command's tail-truncated output for the success-path
-    // commands_output array (D65). Built incrementally; only attached to the
-    // success return below so the failure shape stays unchanged.
-    commandsOutput.push({ command, output: tailLines(step.output, COMMAND_OUTPUT_TAIL_LINES) });
-    if (step.exitCode !== 0) {
-      return {
-        hook,
-        success: false,
-        exitCode: step.exitCode,
-        output: outputParts.join("\n"),
-        failedCommand: command,
-        durationMs: Date.now() - start,
-      };
-    }
-  }
-
-  return {
-    hook,
-    success: true,
-    exitCode: 0,
-    output: outputParts.join("\n"),
-    durationMs: Date.now() - start,
-    commandsOutput,
-  };
-}
-
-interface StepResult {
-  exitCode: number;
-  output: string;
-}
-
-function runOneCommand(
-  command: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number,
-  signal: AbortSignal | undefined,
-): Promise<StepResult> {
-  return new Promise((resolve) => {
-    const proc = spawn("bash", ["-c", command], {
-      cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    let buffer = "";
-    let timedOut = false;
-    let exited = false;
-    let killGrace: NodeJS.Timeout | undefined;
-
-    // proc.killed flips to true the moment kill() is delivered, NOT when the
-    // child actually exits — so we track exit ourselves to know whether
-    // SIGTERM was honored before the grace window expired.
-    const onAbort = () => {
-      proc.kill("SIGTERM");
-      killGrace = setTimeout(() => {
-        if (!exited) proc.kill("SIGKILL");
-      }, KILL_GRACE_MS);
-    };
-
-    if (signal) {
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      onAbort();
-    }, timeoutMs);
-
-    proc.stdout.on("data", (c: Buffer) => {
-      buffer += c.toString("utf-8");
-    });
-    proc.stderr.on("data", (c: Buffer) => {
-      buffer += c.toString("utf-8");
-    });
-
-    proc.on("error", (err) => {
-      exited = true;
-      clearTimeout(timer);
-      if (killGrace) clearTimeout(killGrace);
-      if (signal) signal.removeEventListener("abort", onAbort);
-      resolve({ exitCode: 127, output: `${buffer}\nfailed to spawn: ${err.message}` });
-    });
-
-    proc.on("close", (code, sig) => {
-      exited = true;
-      clearTimeout(timer);
-      if (killGrace) clearTimeout(killGrace);
-      if (signal) signal.removeEventListener("abort", onAbort);
-      if (timedOut) {
-        resolve({
-          exitCode: 124,
-          output: `${buffer}\nhook command timed out after ${timeoutMs} ms`,
-        });
-        return;
-      }
-      if (code !== null) {
-        resolve({ exitCode: code, output: buffer });
-      } else {
-        resolve({
-          exitCode: 128,
-          output: `${buffer}\nhook command terminated by signal ${sig ?? "unknown"}`,
-        });
-      }
-    });
-  });
+  // (W3254) A long section heartbeats between its commands, never before the
+  // first; a 409 it gets leaves a notice for the next tool result.
+  return runHookCommands(hook, commands, ctx.cwd, env, ctx.signal, HOOK_TIMEOUTS_MS[hook], () =>
+    fireHeartbeat(ctx.cwd),
+  );
 }
 
 function buildHookEnv(
@@ -555,13 +495,12 @@ function loadEnvCache(cwd: string): TaskEnv {
     return {};
   }
 
+  // (W3254) Quote-aware, so a multi-line value is read whole and a line inside
+  // it is never taken as a key.
   const result: TaskEnv = {};
-  for (const line of text.split("\n")) {
-    const match = line.match(/^([A-Z_][A-Z0-9_]*)='((?:[^'\\]|\\.)*)'$/);
-    if (!match) continue;
-    const key = match[1] as (typeof TASK_ENV_KEYS)[number];
-    if (!TASK_ENV_KEYS.includes(key)) continue;
-    result[key] = match[2].replace(/\\(.)/g, "$1");
+  for (const [key, value] of Object.entries(parseEnvCacheText(text))) {
+    if (!(TASK_ENV_KEYS as readonly string[]).includes(key)) continue;
+    result[key as (typeof TASK_ENV_KEYS)[number]] = value;
   }
   return result;
 }
