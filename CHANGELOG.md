@@ -23,6 +23,16 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.27.0] - 2026-12-16
+
+*This release goes back to the second changelog shape in `RELEASE.md`: the work commit left `CHANGELOG.md` alone and this release commit writes the whole entry.*
+
+### Added
+
+- **The claim heartbeat** (W3254, a port of stride W3188). While this agent holds a claimed task, the hook bridge sends `POST /api/tasks/<id>/activity` with `{"claim_id":…,"agent_name":…,"events":[{"step":"heartbeat"}],"client":{"plugin":"stride-pi","version":…}}` at most once every 60 seconds: before every tool call, after every tool result, and between the commands of a hook section. The new `extensions/hook-bridge/heartbeat.ts` follows the stride contract in `stride/docs/porting-live-reporting.md`: the `.stride/.heartbeat-last` stamp is written before the send, so a slow or failed post is not retried every call; the request goes out in-process through `fetch` with a 2 second limit and never follows a redirect; only https, or http to `localhost` or `127.0.0.1`, is accepted, and the token must be a plain token; `.stride/heartbeat.log` gets one line of fixed fields per failure and is rotated past 64 KiB; a 404 (an older server) is logged once. It never blocks or fails a tool call. The claim id and agent name come from the claim's own response and are cached in `.stride-env-cache` as `TASK_CLAIM_ID` and `AGENT_NAME`, which the hook commands now also see; the cache is read with a new quote-aware parser. `STRIDE_LIVE_REPORTING=0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md`, turns it off. The hook runner moved from `index.ts` to `hook-runner.ts` so it can report the gap between commands.
+- **The stop message** (W3254, a port of stride W3189). Any 409 answer stops the heartbeat for that claim. A 409 of `claim_released`, `claim_expired` or `not_claim_holder` also leaves a notice, and the next tool result that is not a Stride API call gets one fixed text block appended: `this task is no longer yours - stop and run the next-task step`. Nothing from the server's answer or the tool input reaches the model. A notice left for an earlier claim is dropped. Unlike stride, Pi delivers it as a text block on the tool result, and also after a failed tool call; there is no PowerShell twin. `README.md` documents both and the new `SECURITY.md` describes every network call the extension makes.
+- **How it was tested.** `npm test` runs 477 tests, all passing (411 before this change): `heartbeat.test.ts` covers timing, the gates, the opt-out, the responses, the time limit and the stop notice, and checks the constants and the request body against stride's own `stride-hook.sh` when the stride repository sits beside this one; `heartbeat-wiring.test.ts` covers the claim liveness, the env-cache keys and parser, the notice's carrier, the between-command heartbeat and the reported version. Each guarded behaviour was broken once to see its test fail.
+
 ## [1.26.0] - 2026-12-06
 
 ### Changed
