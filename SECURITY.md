@@ -1,6 +1,6 @@
 # Security Model
 
-This document describes what the **stride-pi** hook-bridge extension sends over the network for its claim heartbeat, for a reviewer deciding whether to install it. Every claim is backed by the extension's own code: [`extensions/hook-bridge/heartbeat.ts`](extensions/hook-bridge/heartbeat.ts), which holds the heartbeat, and [`extensions/hook-bridge/index.ts`](extensions/hook-bridge/index.ts) and [`extensions/hook-bridge/hook-runner.ts`](extensions/hook-bridge/hook-runner.ts), which call it.
+This document describes what the **stride-pi** hook-bridge extension sends over the network for its claim heartbeat and its session signal, for a reviewer deciding whether to install it. Every claim is backed by the extension's own code: [`extensions/hook-bridge/heartbeat.ts`](extensions/hook-bridge/heartbeat.ts), which holds the heartbeat, [`extensions/hook-bridge/session-signal.ts`](extensions/hook-bridge/session-signal.ts), which holds the session signal, and [`extensions/hook-bridge/index.ts`](extensions/hook-bridge/index.ts) and [`extensions/hook-bridge/hook-runner.ts`](extensions/hook-bridge/hook-runner.ts), which call it.
 
 ## Trust boundary
 
@@ -20,6 +20,18 @@ While a task is claimed, the hook-bridge posts at most once a minute from Pi's `
 - **Local files:** `.stride-env-cache` gains `TASK_CLAIM_ID` and `AGENT_NAME`, written only from the claim call's own response, and only when that response's task id is the one claimed. Under `.stride/`: `.heartbeat-last` (a timestamp), `.heartbeat-stopped`, `.heartbeat-notice`, `.heartbeat-404`, and `heartbeat.log`, which holds fixed fields only: task id, HTTP status, a curl-style exit code and a server error code of `[a-z_]{1,40}`. Never the token, a header or a response body.
 - **What reaches the model:** after a 409 with `claim_released`, `claim_expired` or `not_claim_holder`, the fixed line `this task is no longer yours - stop and run the next-task step` is appended once to the next ordinary tool result as a text block. Nothing from the server's response is ever added to it, and it blocks nothing. To keep it off a Stride API call's JSON, the bridge checks whether the bash command calls `/api/tasks` or `/api/agent`; that yes-or-no is all it takes from the tool input.
 - **Opt-out:** `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence, sends nothing.
+
+## The session signal
+
+While no task is claimed, the hook-bridge posts at most once a minute, on the same events as the heartbeat, so the board can show the session between tasks.
+
+- **Request:** `POST /api/agent_sessions/signal` with the heartbeat's three headers and the body `{"session_key":"<64 hex>","agent_name":"<agent>","activity":"<after_review|after_goal>","client":{"plugin":"stride-pi","version":"<v>"}}`. `agent_name` and `client` follow the heartbeat's charset rules; `activity` is only ever one of those two values.
+- **Only the SHA-256 of the session id leaves the machine.** The id is read from Pi's own session manager (`ctx.sessionManager.getSessionId()`), never from the tool input; it must be 1 to 64 characters of `A-Z a-z 0-9 _ . : -` or nothing is hashed. Only the hash is stored and sent. A dispatched subagent (`STRIDE_PI_SUBAGENT=1`) stores no key of its own.
+- **Never sent:** the raw session id, the tool input or output, hook output, task text, file contents or diffs.
+- **Hosts and token:** exactly as for the heartbeat — the `.stride_auth.md` API URL over `https`, or plain `http` to `localhost` or `127.0.0.1` only; the token is read only from `.stride_auth.md`. Redirects are not followed.
+- **Local files** under `.stride/`: `.session-key` (the 64-hex hash, written only in a project with `.stride.md` and never through a symlink), `.session-signal-last` (a timestamp), `.session-signal-404`, and `.heartbeat-completed` (the task and claim ids a successful completion ended). Log lines go to `heartbeat.log` with fixed fields only. None of these is written through a symlinked `.stride/`.
+- **What reaches the model:** nothing. A signal never writes a stop notice.
+- **Opt-out:** the heartbeat's opt-outs turn it off too.
 
 ## Other network calls
 

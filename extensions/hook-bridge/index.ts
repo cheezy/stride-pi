@@ -42,7 +42,11 @@ import { isToolCallEventType, isBashToolResult } from "@mariozechner/pi-coding-a
 
 import { parseHookSection } from "./stride-md-parser.js";
 import { detectStrideHook, taskIdFromCommand, type StrideHookName } from "./curl-matcher.js";
-import { clearLoopState, recordLoopStateForCompletion } from "./loop-state.js";
+import {
+  clearLoopState,
+  provenCompletionData,
+  recordLoopStateForCompletion,
+} from "./loop-state.js";
 import {
   deleteTaskFileAfterCompletion,
   deleteTaskFileForEnv,
@@ -85,9 +89,15 @@ import {
   appendStopNotice,
   claimLivenessFromOutput,
   isStrideApiCommand,
-  maybeHeartbeat,
   type HeartbeatDeps,
 } from "./heartbeat.js";
+import {
+  maybeLiveReport,
+  noteSessionKey,
+  recordCompletedClaim,
+  sectionActivity,
+  type SignalActivity,
+} from "./session-signal.js";
 import { readInstalledVersion } from "./check-plugin-current.js";
 import {
   type TaskEnv,
@@ -134,14 +144,17 @@ function heartbeatDeps(cwd: string): HeartbeatDeps {
 }
 
 /**
- * (W3254) Fire the claim heartbeat and never wait for it. maybeHeartbeat is
+ * (W3254) Fire the claim heartbeat and never wait for it. maybeLiveReport is
  * synchronous up to its stamp write and returns the in-flight post, which is
  * deliberately not awaited: a hanging server must never slow a tool call or a
  * hook. This is the only place the real fetch is handed to the heartbeat.
+ * (W3266, port of stride W3261) With no claim it sends the session signal
+ * instead; `activity` is passed only by the section runner, in-process, so a
+ * tool event never names one.
  */
-function fireHeartbeat(cwd: string): void {
+function fireHeartbeat(cwd: string, activity?: SignalActivity): void {
   try {
-    maybeHeartbeat(heartbeatDeps(cwd))?.then(undefined, () => {});
+    maybeLiveReport(heartbeatDeps(cwd), activity)?.then(undefined, () => {});
   } catch {
     // never fatal to the tool call
   }
@@ -152,7 +165,14 @@ export default function (pi: ExtensionAPI): void {
   // ahead of the bash-only handler below so its early returns cannot skip it,
   // and before the after_doing gate can hold the call for minutes. Pi does not
   // catch a throwing tool_call handler, so this one cannot throw.
+  // (W3266) It first stores the SHA-256 of this Pi session's id for the
+  // session signal — from the runtime's session manager, never the tool input.
   pi.on("tool_call", (_event, ctx) => {
+    try {
+      noteSessionKey(ctx.cwd, () => ctx.sessionManager.getSessionId(), process.env);
+    } catch {
+      // never fatal to the tool call
+    }
     fireHeartbeat(ctx.cwd);
     return undefined;
   });
@@ -313,6 +333,23 @@ export default function (pi: ExtensionAPI): void {
       } catch {
         // intentional: never disturb the already-succeeded /complete call
       }
+      // (W3266) A proven completion of the cache's own task records its
+      // task:claim pair in .heartbeat-completed, so the cache kept for the
+      // after_goal PATCH no longer counts as a claim: no heartbeat (and so no
+      // 409 stop message) for a finished task, and the session signal resumes.
+      // A 422 proves nothing and writes nothing. Best-effort.
+      try {
+        recordCompletedClaim(
+          ctx.cwd,
+          provenCompletionData({
+            ownCandidates: toolOutputCandidates(event.content, event.details),
+            canonicalText: readCanonicalResponse(ctx.cwd),
+            taskId: taskIdFromCommand(command),
+          }),
+        );
+      } catch {
+        // intentional: never disturb the already-succeeded /complete call
+      }
     }
 
     const result = await runHook(hook, ctx);
@@ -461,8 +498,9 @@ async function runHook(
   const env = buildHookEnv(ctx.cwd, hook, extraEnv);
   // (W3254) A long section heartbeats between its commands, never before the
   // first; a 409 it gets leaves a notice for the next tool result.
+  // (W3266) after_review and after_goal name their activity in the signal.
   return runHookCommands(hook, commands, ctx.cwd, env, ctx.signal, HOOK_TIMEOUTS_MS[hook], () =>
-    fireHeartbeat(ctx.cwd),
+    fireHeartbeat(ctx.cwd, sectionActivity(hook)),
   );
 }
 

@@ -266,6 +266,36 @@ function isUnparsableBody(raw: string | null | undefined): boolean {
 }
 
 /**
+ * (W3266) The `.data` object of a proven completion, by the same two tiers and
+ * the same success test as recordLoopStateForCompletion (this call's own output
+ * first, then the canonical file only under the D226 guard). Null when nothing
+ * proves a completion — a 422, a truncated body, a claim payload. The session
+ * signal's .heartbeat-completed marker is written from this. Never throws.
+ */
+export function provenCompletionData(args: {
+  ownCandidates: string[];
+  canonicalText?: string | null;
+  taskId?: string;
+}): Record<string, unknown> | null {
+  try {
+    const dataOf = (raw: string | null | undefined): Record<string, unknown> | null => {
+      if (!raw || !loopStateFieldsFrom(raw)) return null;
+      return (peelPayloadRoot(raw)?.data as Record<string, unknown> | undefined) ?? null;
+    };
+    for (const raw of args.ownCandidates) {
+      const data = dataOf(raw);
+      if (data) return data;
+    }
+    if (canonicalBelongsToCompletion(args.canonicalText, args.taskId)) {
+      return dataOf(args.canonicalText);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Record the loop state for a completion, if the payload proves one succeeded.
  *
  * Tier 1 is THIS call's own output. Tier 2 is the canonical response file,

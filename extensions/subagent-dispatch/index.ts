@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Type, type Static } from "@sinclair/typebox";
 import { AGENT_NAMES } from "./agents-registry.js";
+import { childEnv } from "./child-env.js";
 
 const DispatchParams = Type.Object({
   agent: Type.Union(AGENT_NAMES.map((n) => Type.Literal(n))),
@@ -160,10 +161,7 @@ async function runSubprocess(
       cwd: ctx.cwd,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        PI_CODING_AGENT_DIR: agentDir,
-      },
+      env: childEnv(process.env, agentDir),
     });
 
     let killTimer: NodeJS.Timeout | undefined;
