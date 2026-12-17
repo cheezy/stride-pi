@@ -23,6 +23,22 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.28.0] - 2026-12-17
+
+*Second changelog shape, as in 1.27.0: the work commit left `CHANGELOG.md` and `package.json` alone and this release commit writes the whole entry.*
+
+### Added — the session signal between tasks (W3266, a port of stride W3261)
+
+- **A session between tasks signals.** New `extensions/hook-bridge/session-signal.ts` posts `POST /api/agent_sessions/signal` at most once a minute while no task is claimed, so `/agents` shows the session Between tasks rather than Idle. The body is stride's compact, hand-built `{"session_key":"<64 hex>","agent_name":"A","activity":"after_goal","client":{"plugin":"stride-pi","version":"V"}}` in that key order, with the heartbeat's headers, its 2-second never-awaited post and its own stamp, `.stride/.session-signal-last` (exactly 60 seconds is not due; the stamp is written before the post, and nothing is sent when it cannot be). It goes out from the same places as the heartbeat: Pi's `tool_call` and `tool_result` events and between a hook section's commands.
+- **The no-claim rule.** `isClaimed` in `heartbeat.ts`: a claim is held only while the env cache names a numeric `TASK_ID` and `TASK_CLAIM_ID` that neither `.stride/.heartbeat-stopped` nor `.stride/.heartbeat-completed` records. With a claim only the heartbeat goes out; without one only the signal.
+- **After a completion.** A proven `/complete` (the loop state's own proof, now shared through the new `provenCompletionData` in `loop-state.ts`, and `data.id` equal to the cache's `TASK_ID`) writes `.stride/.heartbeat-completed`, so the cache kept for `after_goal` sends the signal and never a heartbeat whose 409 would hand the agent the stop message. A 422, an unparsable body or another task's id writes nothing; a new claim heartbeats again.
+- **The session key.** The SHA-256 hex of the id Pi's session manager reports (`ctx.sessionManager.getSessionId()`) — never the tool input, never `CLAUDE_SESSION_ID`. Only the hash is stored, in `.stride/.session-key`, written only in a project with `.stride.md`, never through a symlinked `.stride/` or key file and only when it changes. No signal file is written through a symlinked `.stride/`. A subagent dispatched by `subagent-dispatch` now runs with `STRIDE_PI_SUBAGENT=1` (new `extensions/subagent-dispatch/child-env.ts`) and stores no key of its own, so it keeps its parent's.
+- **Activity.** The section runner names `after_review` or `after_goal` (`sectionActivity`) between that section's commands; a tool call names none.
+- **Responses.** A 404 is logged once (`.stride/.session-signal-404`, cleared by a 2xx); a timeout, 401, 403, 409, 422 or 429 is logged every time as a `signal` line in `.stride/heartbeat.log`. A signal never writes a stop notice.
+- **Opt-out.** The heartbeat's: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or `live_reporting: off` in `.stride.md` outside a code fence.
+- **Docs and tests.** New README and `SECURITY.md` sections. `session-signal.test.ts` covers the module, with stride's body bytes as literals and a check against `../stride/hooks/stride-hook.sh` when that checkout is present, plus a docs test that the README, `SECURITY.md` and this changelog describe the signal as the porting guide does; `session-signal-wiring.test.ts` rebuilds the bridge's wiring from its Pi-free helpers and holds the seven integration tests named as the task's behaviour matrix names them. Each new test's guard was broken on purpose and the test seen to fail, then restored.
+- **How it was tested.** `npm test` runs 522 tests, all passing (477 before this change), and `extensions/subagent-dispatch` runs 80, all passing. `index.ts` imports the Pi runtime, so its wiring is covered through the Pi-free helpers it calls; the signal was not run in a live Pi session against a server.
+
 ## [1.27.0] - 2026-12-16
 
 *This release goes back to the second changelog shape in `RELEASE.md`: the work commit left `CHANGELOG.md` alone and this release commit writes the whole entry.*
