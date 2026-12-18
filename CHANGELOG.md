@@ -23,9 +23,9 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.29.0] - 2026-12-18
 
-*Written under an `[Unreleased]` heading, the first shape RELEASE.md describes (as W3009 did): the release commit renames it to the version and date and bumps `package.json`.*
+*First changelog shape: the work commit wrote its entry under `[Unreleased]` (as W3009 did), and this release commit renames that heading to the version and date and bumps `package.json`.*
 
 ### Added — continuous mode skips a task it cannot finish and goes on (W3330, a port of stride W3323 and the skip-list half of W3324, after stride-opencode's W3329)
 
