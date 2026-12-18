@@ -1,6 +1,6 @@
 # Security Model
 
-This document describes what the **stride-pi** hook-bridge extension sends over the network for its claim heartbeat and its session signal, for a reviewer deciding whether to install it. Every claim is backed by the extension's own code: [`extensions/hook-bridge/heartbeat.ts`](extensions/hook-bridge/heartbeat.ts), which holds the heartbeat, [`extensions/hook-bridge/session-signal.ts`](extensions/hook-bridge/session-signal.ts), which holds the session signal, and [`extensions/hook-bridge/index.ts`](extensions/hook-bridge/index.ts) and [`extensions/hook-bridge/hook-runner.ts`](extensions/hook-bridge/hook-runner.ts), which call it.
+This document describes what the **stride-pi** hook-bridge extension sends over the network for its claim heartbeat, its session signal and its step events, for a reviewer deciding whether to install it. Every claim is backed by the extension's own code: [`extensions/hook-bridge/heartbeat.ts`](extensions/hook-bridge/heartbeat.ts), which holds the heartbeat, [`extensions/hook-bridge/session-signal.ts`](extensions/hook-bridge/session-signal.ts), which holds the session signal, [`extensions/hook-bridge/step-events.ts`](extensions/hook-bridge/step-events.ts), which holds the step events, and [`extensions/hook-bridge/index.ts`](extensions/hook-bridge/index.ts) and [`extensions/hook-bridge/hook-runner.ts`](extensions/hook-bridge/hook-runner.ts), which call it.
 
 ## Trust boundary
 
@@ -31,6 +31,18 @@ While no task is claimed, the hook-bridge posts at most once a minute, on the sa
 - **Hosts and token:** exactly as for the heartbeat — the `.stride_auth.md` API URL over `https`, or plain `http` to `localhost` or `127.0.0.1` only; the token is read only from `.stride_auth.md`. Redirects are not followed.
 - **Local files** under `.stride/`: `.session-key` (the 64-hex hash, written only in a project with `.stride.md` and never through a symlink), `.session-signal-last` (a timestamp), `.session-signal-404`, and `.heartbeat-completed` (the task and claim ids a successful completion ended). Log lines go to `heartbeat.log` with fixed fields only. None of these is written through a symlinked `.stride/`.
 - **What reaches the model:** nothing. A signal never writes a stop notice.
+- **Opt-out:** the heartbeat's opt-outs turn it off too.
+
+## The step events
+
+While a task is claimed, the hook-bridge also reports the workflow step: claim finished after a claim, complete started and the skipped steps just before the completion request, and explorer or reviewer started and finished around a `dispatch_agent` call.
+
+- **Request:** the heartbeat's route, headers and claim id, `POST /api/tasks/<id>/activity`, with the body `{"claim_id":<n>,"events":[...],"client":{"plugin":"stride-pi","version":"<v>"}}` and no `agent_name`. Each event is `{"step":"<step>","state":"<started|finished|skipped>"}` with, when present, `duration_ms` (an integer in 0..2147483647), `reason_code` (only one of `decision_matrix_skip`, `ran_inline`, `hook_body_empty`, `subsumed_by_task_spec`, `folded_into_prior_step`, `matrix_deviation`) and `reason` (cut to 200 code points). A hook step is never sent.
+- **What the dispatch hook reads:** from a `dispatch_agent` call, only the `agent` argument, which must match `^[A-Za-z0-9:_.-]{1,64}$`, and Pi's `toolCallId`, which must match `^[A-Za-z0-9_-]{1,64}$`; a value that fails is treated as absent. **The prompt is never read, stored or sent**: it can carry task text or a token. The tool call id only names local files and is never sent. The tool's output is never read.
+- **What the completion hook reads:** the completion curl's `-d @<file>` payload, only when it is a plain file (not a symlink) of at most 1 MiB, and of it only `workflow_steps` entries' `name`, `dispatched`, `reason_code` and `reason`.
+- **Never sent:** the dispatch prompt, the tool input or output, hook output, task text, file contents or diffs.
+- **Hosts, token and limits:** exactly as for the heartbeat. Every post has the 2-second limit; only the completion's post is awaited, bounded by that limit, and none ever blocks or fails a tool call.
+- **Local files** under `.stride/`: `.step-sent.<task>.<claim>.<name>` (empty markers, made with exclusive create, so a planted symlink is never followed) and `.agent-step.<task>.<claim>.<step>.<id>` (a start time in milliseconds, taken by rename). A claim removes every other claim's markers and stamps. Log lines go to `heartbeat.log` with `step=<name>` and the heartbeat's fixed fields. Nothing is written or read through a symlinked `.stride/`.
 - **Opt-out:** the heartbeat's opt-outs turn it off too.
 
 ## Other network calls

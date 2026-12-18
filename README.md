@@ -288,6 +288,19 @@ While no task is claimed, the hook-bridge tells the Stride server the session is
 - **Turning it off.** The heartbeat's opt-outs turn it off too: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence. With no `.stride_auth.md`, or a plain-http URL that is not `localhost` or `127.0.0.1`, nothing is sent.
 - **Two sessions in one directory.** They share `.stride/.session-key`, so the most recent tool call's session is the one the signal reports.
 
+### Step events on the live card
+
+While a task is claimed, the hook-bridge also tells the Stride server which workflow step the agent is in, so its card on `/agents` shows the current step and how long it has been in it. This is the port of stride 1.97.0 (W3273, W3274); the cross-port contract is sections 21 to 26 of `stride/docs/porting-live-reporting.md`, and [SECURITY.md](SECURITY.md) lists exactly what is sent.
+
+- **Claim.** After a claim whose own response carried the claim id, `{"step":"claim","state":"finished"}` goes out in the background.
+- **Complete.** Once `## after_doing` has passed and just before the `/complete` request runs, `{"step":"complete","state":"started"}` goes out with one `skipped` event per `workflow_steps` entry the payload marks `dispatched: false` (explorer, planner, implementation or reviewer). This one post is awaited, with the heartbeat's 2-second limit, so it lands while the claim is still held. The skipped events are read from the file the completion curl sends with `-d @<file>` (or `--data`, `--data-binary`, `--json`); an inline JSON body sends `complete started` alone. A completion URL with an identifier (`W47`) rather than `$TASK_ID` or the numeric id sends nothing.
+- **Dispatches.** Pi has a subagent dispatch the extension can observe: the `dispatch_agent` tool of `extensions/subagent-dispatch`. A call to `stride-task-explorer` sends `explorer` `started` from `tool_call` and `finished` with `duration_ms` from `tool_result`; `stride-task-reviewer` does the same as `reviewer`. Only the `agent` argument and Pi's tool call id are read, never the prompt. Any other agent, a skill run inline (no `dispatch_agent` call) and a call with no claim send nothing. stride-pi has no planner agent, so no `planner` dispatch event comes from its own agents, and a failed dispatch sends no `finished`; its start stamp is removed at the next claim.
+- **Once each.** Sent markers under `.stride/` make each claim, completion and dispatch report once, so parallel dispatches and a second review round each report once.
+- **Never a hook step.** `before_doing`, `after_doing`, `before_review` and `after_review` are never sent, not even as skipped: the server refuses a whole request naming one with 422.
+- **Never in the way.** Except the bounded completion post, every step post runs in the background and is never awaited; a failure is logged to `.stride/heartbeat.log` with `step=<name>` and never fails or slows a tool call.
+- **Turning it off.** The heartbeat's opt-outs turn it off too: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence.
+- **No task-runner.** stride-pi ships no `task-runner` agent, so the dispatcher's name of section 25 (`dispatcher_agent_name`) does not apply. stride-pi has no PowerShell twin.
+
 ### Continuous mode (optional)
 
 By default the workflow stops when the Ready column is empty or a completed task waits for human review. **Continuous mode** keeps it going: it waits for a new task, or for the review decision, and carries on without your input.

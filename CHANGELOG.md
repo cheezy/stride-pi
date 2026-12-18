@@ -23,6 +23,20 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.30.0] - 2026-12-18
+
+### Added — step events on the live card (W3335, a port of stride W3273 and W3274, after stride-opencode's W3334)
+
+- **The live card on `/agents` now shows the current step and the time in it.** While a task is claimed the hook-bridge posts step events to the heartbeat's route, `POST /api/tasks/<id>/activity`, with the heartbeat's headers and claim id and no `agent_name`: `{"step":"claim","state":"finished"}` after a claim, in the background; `{"step":"complete","state":"started"}` plus one `skipped` event per `workflow_steps` entry with `dispatched: false` (explorer, planner, implementation or reviewer only, at most 19, `reason_code` only one of the six the server lists, `reason` cut to 200 code points) once `## after_doing` has passed and before the completion request, awaited with a bounded limit; and `explorer` or `reviewer` `started` before, `finished` with `duration_ms` after, a `dispatch_agent` call to `stride-task-explorer` or `stride-task-reviewer`. The skipped events are read from the completion's `-d @<file>` payload; an inline body sends `complete started` alone. A hook step (`before_doing`, `after_doing`, `before_review`, `after_review`) is never sent, not even as skipped, because the server refuses the whole request with 422.
+- **From a dispatch only the `agent` argument and Pi's `toolCallId` are read**, each checked against a fixed charset; the prompt is never read, stored or sent, and the call id only names local files. A sent marker (`.stride/.step-sent.<task>.<claim>.<name>`) and a start stamp (`.stride/.agent-step.<task>.<claim>.<step>.<id>`) make each claim, completion and dispatch report once; a claim removes every other claim's markers and stamps.
+- **The heartbeat's gates and opt-outs apply** (`STRIDE_LIVE_REPORTING=0`, `live_reporting: off`, no claim id, a stopped or completed claim, no auth file, a bad URL or token), and a failed post is logged to `.stride/heartbeat.log` with `step=<name>` and never retried, never fatal.
+- **`extensions/hook-bridge/step-events.ts`** holds it, Pi-free, and **`step-events.test.ts`** covers it, including a byte-for-byte comparison with stride 1.97.0's own `stride-hook.sh` functions when that file and `jq` are present.
+- **No planner or task-runner agent.** Pi's `dispatch_agent` has no generic `Plan` subagent and stride-pi ships no task-runner, so no `planner` dispatch event is sent from Pi's own agents and section 25's `dispatcher_agent_name` does not apply.
+
+### Changed
+
+- **`heartbeat.ts`:** `buildBody` takes an optional events list, and `postHeartbeat` and `handleResponse` an optional step label that names the step in the log and lets an accepted step post refresh the heartbeat stamp. With neither, the heartbeat's bytes and log lines are unchanged.
+
 ## [1.29.0] - 2026-12-18
 
 *First changelog shape: the work commit wrote its entry under `[Unreleased]` (as W3009 did), and this release commit renames that heading to the version and date and bumps `package.json`.*

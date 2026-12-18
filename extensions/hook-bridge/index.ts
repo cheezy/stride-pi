@@ -100,6 +100,12 @@ import {
 } from "./session-signal.js";
 import { readInstalledVersion } from "./check-plugin-current.js";
 import {
+  agentStepPost,
+  agentStepPre,
+  postStepClaim,
+  postStepComplete,
+} from "./step-events.js";
+import {
   type TaskEnv,
   TASK_ENV_KEYS,
   applyClaimLiveness,
@@ -160,6 +166,23 @@ function fireHeartbeat(cwd: string, activity?: SignalActivity): void {
   }
 }
 
+/**
+ * (W3335, port of stride W3274) Fire a dispatch step event and never wait for
+ * it. Only a dispatch_agent event is acted on, and of its input only `agent`
+ * is read (step-events.ts): never the prompt.
+ */
+function fireAgentStep(cwd: string, event: unknown, phase: "pre" | "post"): void {
+  try {
+    const deps = heartbeatDeps(cwd);
+    (phase === "pre" ? agentStepPre(deps, event) : agentStepPost(deps, event))?.then(
+      undefined,
+      () => {},
+    );
+  } catch {
+    // never fatal to the tool call
+  }
+}
+
 export default function (pi: ExtensionAPI): void {
   // (W3254) The claim heartbeat on every tool call, of every tool, registered
   // ahead of the bash-only handler below so its early returns cannot skip it,
@@ -167,13 +190,15 @@ export default function (pi: ExtensionAPI): void {
   // catch a throwing tool_call handler, so this one cannot throw.
   // (W3266) It first stores the SHA-256 of this Pi session's id for the
   // session signal — from the runtime's session manager, never the tool input.
-  pi.on("tool_call", (_event, ctx) => {
+  pi.on("tool_call", (event, ctx) => {
     try {
       noteSessionKey(ctx.cwd, () => ctx.sessionManager.getSessionId(), process.env);
     } catch {
       // never fatal to the tool call
     }
     fireHeartbeat(ctx.cwd);
+    // (W3335) explorer or reviewer started, before a dispatch_agent call runs.
+    fireAgentStep(ctx.cwd, event, "pre");
     return undefined;
   });
 
@@ -210,6 +235,16 @@ export default function (pi: ExtensionAPI): void {
     } catch {
       // intentional: never veto /complete on capture/upload failure
     }
+
+    // (W3335, port of stride W3273) complete started and the skipped events,
+    // awaited (bounded, never throws) so they reach the server before the
+    // completion request, while the claim is still held. Never reached when
+    // the gate blocked above.
+    try {
+      await postStepComplete(heartbeatDeps(ctx.cwd), command, ctx.cwd);
+    } catch {
+      // never fatal to the completion
+    }
     return;
   });
 
@@ -240,6 +275,19 @@ export default function (pi: ExtensionAPI): void {
         claimLivenessFromOutput(event.content, event.details, taskEnv.TASK_ID),
       );
       if (resolved) writeEnvCache(ctx.cwd, resolved);
+      // (W3335, port of stride W3273) claim finished, in the background, once
+      // this claim's own response proved the task and its claim id and the
+      // cache names the same pair. Never awaited.
+      try {
+        if (resolved?.TASK_ID && resolved.TASK_CLAIM_ID) {
+          postStepClaim(heartbeatDeps(ctx.cwd), resolved.TASK_ID, resolved.TASK_CLAIM_ID)?.then(
+            undefined,
+            () => {},
+          );
+        }
+      } catch {
+        // never fatal to the claim
+      }
       runClaimSteps({
         clearPriorTask: () => {
           // Clear any leftover snapshot/upload-state/claim-dirty-baseline from a
@@ -431,6 +479,8 @@ export default function (pi: ExtensionAPI): void {
       const command = isBashToolResult(event) ? readBashCommand(event.input) : null;
       const content = appendStopNotice(ctx.cwd, event.content, isStrideApiCommand(command));
       fireHeartbeat(ctx.cwd);
+      // (W3335) explorer or reviewer finished, after a dispatch_agent call.
+      fireAgentStep(ctx.cwd, event, "post");
       return content ? { content: content as typeof event.content } : undefined;
     } catch {
       return undefined;
