@@ -59,7 +59,8 @@ installed tool's source; the re-measure checklist below is how to confirm it.
   is stride's byte for byte. If the tool returns without a line, the skill
   halves the window once and then stops.
 - **The scripts ship inside the skill folder**
-  (`skills/stride-workflow/stride-wait.sh` and `stride-continuous.sh`), where
+  (`skills/stride-workflow/stride-wait.sh`, `stride-continuous.sh` and, since
+  W3330, `stride-skip-list.sh`), where
   the skill finds them from the location Pi gives for it. `install.sh` now
   copies each skill folder whole (it used to copy only `SKILL.md`), and a
   package install reads `./skills` in place. A `hooks/` directory would not
@@ -84,7 +85,7 @@ installed tool's source; the re-measure checklist below is how to confirm it.
   stride-codex and stride-opencode: there is no stop gate to read a halt record,
   and removing `.stride/.loop-state.json` keeps the hook bridge's advisory
   continuation from nudging the agent to claim right after the user stopped.
-- **bash and curl are required; jq is optional.** Both scripts fall back to a
+- **bash and curl are required; jq is optional.** The wait and state scripts fall back to a
   sed parser without jq. There is no PowerShell twin.
 
 ## Turned down: an extension-side poller
@@ -110,7 +111,11 @@ The hook bridge's advisory continuation adds a "claim the next task" note to the
 next turn after a completion while `.stride/.loop-state.json` says the loop
 stalled. In continuous mode the agent is already looping, so the note is
 redundant but harmless; after a user stop, `stop` removes the loop-state file,
-so it stays quiet.
+so it stays quiet. The note does not read the skip list (`.stride/.session-skip`):
+its `/next` check (`ADVISORY_NEXT_PATH` in
+`extensions/hook-bridge/advisory-continuation.ts`) sends no `exclude=`, so it can
+name a task the loop skipped. The agent's own Step 1 still sends `exclude=` and
+never claims a skipped task, so the worst case is one wasted note.
 
 ## Re-measure
 

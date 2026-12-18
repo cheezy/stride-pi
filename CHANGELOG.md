@@ -23,6 +23,39 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+*Written under an `[Unreleased]` heading, the first shape RELEASE.md describes (as W3009 did): the release commit renames it to the version and date and bumps `package.json`.*
+
+### Added — continuous mode skips a task it cannot finish and goes on (W3330, a port of stride W3323 and the skip-list half of W3324, after stride-opencode's W3329)
+
+- **A task-level failure in continuous mode no longer stops the loop.** Tests you cannot make pass, a blocking hook you could not clear, a review you cannot complete, a task too sparse to implement, a confirm read that disagrees, the same claim failing twice, or a task waiting on something outside the session: the agent adds the task to the session's skip list with the new `skills/stride-workflow/stride-skip-list.sh` (`add`, `list`, `exclude`, `clear`; `.stride/.session-skip`, one tab-separated line of session id, identifier, reason, recheck and added times, never task content or a token), unclaims it, stashes its half-done work with `git stash push --include-untracked`, reports one line and returns to Step 1. `waiting_external` is offered again after an hour and `claim_blocked` after 15 minutes. Besides the user's stop, the loop ends on a session-wide error (401 or 403, an API it cannot reach, missing configuration), on a skip it could not make safely (`not added`, or a stash that failed or left a tree dirty) and on a wait the host killed twice. Step 0 clears the skip list in every session. The helper is stride's at 73a3643 with this port's project root and session id (`CLAUDE_PROJECT_DIR`, else the nearest `.stride.md` at or above the working directory, else the working directory; `PI_SESSION_ID`, else `CLAUDE_SESSION_ID`, else `unknown`). The root rule is the one `stride-continuous.sh` and `stride-wait.sh` already use, so all three read one `.stride/`; the session-id rule is `stride-continuous.sh`'s, so the helper and the state file carry one id (`stride-wait.sh` reads no session id). It ships beside the other two scripts, so `install.sh` (which copies the skill folder whole) and a package install carry it with no new install line.
+- **`test/test-continuous-skip.sh`** covers the helper, the ready wait's `exclude=` and the doc parity of the dispositions; `test/continuous-mode.test.ts` runs it with the other two bash suites.
+
+### Changed
+
+- **The ready wait sends the skip list as `exclude=`** (a port of stride W3323). `stride-wait.sh ready` re-reads the live skip list on every poll and appends `&exclude=<IDENTIFIERS>`, validated to identifiers and commas; a 422 while `exclude=` was sent drops it for the rest of the run instead of ending the wait, and an identifier on the whole live list is never printed, even from an older server that ignores the parameter.
+- **The continuous-mode canon entries move to v2.** `continuous-mode-opt-in` and `wait-script-contract` in `skills/stride-workflow/optional-continuous-mode.md` now carry v2, with the skip list, the skip dispositions and the session-wide errors; `test/continuous-mode.test.ts` pins the new versions.
+- **`SKILL.md` names the skip where it used to stop.** The same identifier failing to claim twice is a `claim_blocked` skip, a review blocked at the cap is a `review_blocked` skip in continuous mode, and the review-cap paragraph no longer says nothing in this port ever unclaims.
+
+### Fixed (beyond the canon at 73a3643, as the stride-opencode, Copilot and Gemini ports found)
+
+- **The skip helper refuses what the server would refuse.** `stride-skip-list.sh` runs in the C locale, so under a UTF-8 locale bash's `[A-Za-z]` never accepts letters such as `É` or `ß` that would make `/next` answer 422 and drop the whole list; the wait script's guard spells its character set out instead of using a range.
+- **`clear` says when it could not clear.** The helper prints `not cleared` when the skip file is still there after the remove, and the skill's Step 0 clears the list as its own step in every session, on or off.
+- **The skip procedure stops instead of looping on a failed skip.** `optional-continuous-mode.md` says to stop when `add` prints `not added`, and when a stash fails or a tree (a nested repository included, each stashed on its own) still has changes afterwards, so the next task never starts on this task's edits.
+- **The skip helper never writes or clears through a link.** `add` prints `not added`, and `list` and `exclude` read empty, when `.stride/` is a symlink (which `stride-continuous.sh` already refuses) or `.session-skip` is a link or not a regular file. `clear` prints `not cleared` for a symlinked `.stride/`, removes a linked `.session-skip` itself (never its target), and says `not cleared` when a dangling `.session-skip` link survives the remove.
+- **A skip list with an unterminated last line or an empty field.** `add` ends an unterminated last line before it appends, so neither entry is lost, and a line with an empty field (two tabs together, or a leading or trailing tab) is malformed rather than read with its fields shifted.
+- **`stride-wait.sh` checks identifiers in the C locale.** Under a UTF-8 locale its identifier pattern also matched letters such as `É`, so a non-ASCII identifier could be printed or sent in a review path.
+- **`stride-continuous.sh` checks the session id in the C locale too**, so under a UTF-8 locale an id with letters such as `é` is refused by both scripts alike and `.continuous-mode` and `.session-skip` always carry the same id.
+- **The ready wait times a server's hold from the request.** The hold timer starts just before the request, after the skip-list helper ran, so a slow helper never reads as a hold.
+
+### Not carried from stride W3323 to W3325
+
+- **The Stop gate's `exclude=` and its running-subagent permit** (stride W3324): Pi has no stop hook that can refuse a turn end, so this port has no Stop gate, and it has no task runner.
+- **The hook bridge's advisory continuation** (`extensions/hook-bridge/advisory-continuation.ts`) sends no `exclude=` on its `/next` check, so its note can name a task the loop skipped; the agent's own Step 1 still sends `exclude=` and never claims a skipped task. `docs/continuous-mode.md` says so.
+- **The `dirty_tree` skip reason and its dispatch check** (stride W3325) and **the runner-record dispositions** (stride W3323's dispatcher-mode table): no dispatcher mode and no task runner here.
+- **The `.ps1` twin and its ordinal-compare fix** (stride 73a3643): this port ships bash only.
+
 ## [1.28.0] - 2026-12-17
 
 *Second changelog shape, as in 1.27.0: the work commit left `CHANGELOG.md` and `package.json` alone and this release commit writes the whole entry.*

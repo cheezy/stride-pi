@@ -2,8 +2,9 @@
  * (W3009) Continuous mode, ported from stride 1.90.0 (after stride-opencode's
  * W3008).
  *
- * The behaviour lives in two bash scripts shipped inside the stride-workflow
- * skill folder (stride-wait.sh, stride-continuous.sh). Their own suites in
+ * The behaviour lives in three bash scripts shipped inside the stride-workflow
+ * skill folder (stride-wait.sh, stride-continuous.sh and, since W3330's port of
+ * stride W3323/W3324, stride-skip-list.sh). Their own suites in
  * test/ build hermetic projects with a stub curl on PATH, which is the only
  * way to prove the token travels on curl's stdin and never in argv; this file
  * runs those suites, then pins the shipped text that wires the scripts into the
@@ -50,7 +51,7 @@ function markdownFiles(dir: string): string[] {
   return out;
 }
 
-const ANCHOR = (id: string) => `<!-- canon:${id} v1 -->`;
+const ANCHOR = (id: string) => `<!-- canon:${id} v2 -->`;
 
 describe("the bash suites", () => {
   it("stride-wait.sh: canon lines and exit codes, backoff, stop file, token on stdin", { timeout: 240_000 }, () => {
@@ -61,6 +62,12 @@ describe("the bash suites", () => {
 
   it("stride-continuous.sh: opt-in precedence, ownership, stop, symlink refusal", { timeout: 60_000 }, () => {
     const r = runSuite(path.join("test", "test-stride-continuous.sh"), 55_000);
+    assert.equal(r.code, 0, r.tail);
+    assert.match(r.tail, / 0 failed/);
+  });
+
+  it("stride-skip-list.sh and the ready wait's exclude=: helper contract, dispositions, doc parity", { timeout: 240_000 }, () => {
+    const r = runSuite(path.join("test", "test-continuous-skip.sh"), 230_000);
     assert.equal(r.code, 0, r.tail);
     assert.match(r.tail, / 0 failed/);
   });
@@ -91,14 +98,25 @@ describe("the wait script contract", () => {
     assert.ok(doc.includes("Leave the tool's `timeout` unset, or set it to at least 600 (seconds)"));
   });
 
+  it("sends the skip list as exclude= in ready mode, validated, and drops it on a 422", () => {
+    assert.ok(wait.includes('_path="$_path&exclude=$EXCL"'));
+    assert.ok(wait.includes("*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789,]*) EXCL=''"));
+    assert.ok(wait.includes("NO_EXCLUDE=1"));
+    assert.ok(wait.includes('bash "$SKIP_HELPER" list'));
+    assert.match(wait, /refresh_marker\n\s+if poll_once; then/);
+    assert.match(wait, /POLL_START=\$SECONDS\n\s+http_get "\$_path" "\$_max"/);
+  });
+
   it("runs the wait in the foreground, never in the background", () => {
     assert.ok(doc.includes("Run it in the foreground with the `bash` tool, and run it again after each `no task yet` or `no decision yet`."));
     assert.ok(doc.includes("Never start it in the background"));
   });
 
-  it("ships both scripts inside the skill folder, which install.sh and package.json carry whole", () => {
-    for (const f of ["stride-wait.sh", "stride-continuous.sh"]) {
-      assert.ok(statSync(path.join(ROOT, SKILL_DIR, f)).isFile(), `${f} missing`);
+  it("ships all three scripts, executable, inside the skill folder, which install.sh and package.json carry whole", () => {
+    for (const f of ["stride-wait.sh", "stride-continuous.sh", "stride-skip-list.sh"]) {
+      const st = statSync(path.join(ROOT, SKILL_DIR, f));
+      assert.ok(st.isFile(), `${f} missing`);
+      assert.notEqual(st.mode & 0o111, 0, `${f} is not executable`);
     }
     const install = read("install.sh");
     assert.ok(install.includes('cp -R "$skill_dir"/. "$INSTALL_DIR/skills/$skill_name/"'));
@@ -117,6 +135,7 @@ describe("the canon anchors", () => {
       assert.ok(at > -1, `${id} anchor missing`);
       assert.equal(doc.indexOf(ANCHOR(id), at + 1), -1, `${id} anchored twice`);
       assert.ok(doc.slice(at).includes(`entry \`${id}\` in \`stride/docs/port-canon.md\``));
+      assert.ok(!doc.includes(`<!-- canon:${id} v1 -->`), `${id} still cites v1`);
     }
   });
 
@@ -169,6 +188,18 @@ describe("the workflow wiring", () => {
     assert.ok(step8.includes("**Continuous mode waits at an empty Ready column**"));
     assert.ok(skill.includes("**Continuous mode's one exception:** a claim lost because the task left Ready"));
     assert.ok(skill.includes("Stop after Step 7. Do not claim the next task — **unless continuous mode is on**"));
+  });
+
+  it("clears the skip list at Step 0, excludes it at Step 1, and skips instead of stopping", () => {
+    const step0 = skill.slice(skill.indexOf("## Step 0:"), skill.indexOf("## Step 1:"));
+    assert.ok(step0.includes('`bash "<skill-dir>/stride-skip-list.sh" clear` in every session'));
+    const step1 = skill.slice(skill.indexOf("## Step 1:"), skill.indexOf("## Step 2:"));
+    assert.ok(step1.includes("Continuous mode adds `&exclude=` the skip list"));
+    assert.ok(skill.includes("continuous mode skips it as `claim_blocked` and goes on"));
+    assert.ok(skill.includes("skips the task as `review_blocked` and goes on"));
+    const doc = read(DOC);
+    assert.ok(doc.includes("### The skip list"));
+    assert.ok(doc.includes("#### A task the loop cannot finish: skip it and go on"));
   });
 
   it("keeps the token off the command line in the agent's own API calls", () => {

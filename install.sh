@@ -64,7 +64,8 @@ fi
 
 # Copy skills (each skill is a directory with SKILL.md). (W3009) The whole
 # folder is copied, not just SKILL.md: stride-workflow ships the continuous-mode
-# scripts (stride-wait.sh, stride-continuous.sh) and optional-continuous-mode.md
+# scripts (stride-wait.sh, stride-continuous.sh, stride-skip-list.sh) and
+# optional-continuous-mode.md
 # beside its SKILL.md, and the skill runs them from its own folder.
 skill_count=$(find "$TMPDIR/stride-pi/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 echo "Installing $skill_count skills..."

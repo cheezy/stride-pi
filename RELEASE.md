@@ -58,8 +58,9 @@ skipped.
 
 1. Run the gate. The root `npm test` covers the hook bridge and `test/` —
    the continuous-mode suites (`test/continuous-mode.test.ts` runs
-   `test/test-stride-wait.sh` and `test/test-stride-continuous.sh`, which need
-   `bash` and `curl` and take about two minutes) — but not subagent-dispatch,
+   `test/test-stride-wait.sh`, `test/test-stride-continuous.sh` and
+   `test/test-continuous-skip.sh`, which need `bash` and `curl` and take about
+   three minutes) — but not subagent-dispatch,
    so run its tests as well:
 
    ```bash
