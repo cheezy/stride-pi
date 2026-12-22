@@ -315,6 +315,7 @@ export function handleResponse(
   clientExit: number,
   nowMs: number,
   label = "",
+  noNotice = false,
 ): void {
   try {
     const err = errorCodeOf(text);
@@ -325,7 +326,7 @@ export function handleResponse(
       return;
     }
     if (status === 404) return on404(root, who, err, nowMs);
-    if (status === 409) return on409(root, tid, cid, err, nowMs, who);
+    if (status === 409) return on409(root, tid, cid, err, nowMs, who, noNotice);
     const code = status >= 100 && status <= 599 ? String(status) : "000";
     heartbeatLog(
       root,
@@ -372,6 +373,7 @@ function on409(
   err: string,
   nowMs: number,
   who = tid,
+  noNotice = false,
 ): void {
   const dir = stateDir(root);
   try {
@@ -379,7 +381,9 @@ function on409(
   } catch {
     // best effort
   }
-  if (NOTIFY_CODES.includes(err)) {
+  // (W3286) noNotice: a before_review outcome after the completion, where the
+  // claim is gone as expected and the agent has nothing to stop.
+  if (!noNotice && NOTIFY_CODES.includes(err)) {
     writeAtomic(join(dir, NOTICE), `${tid}:${cid} ${err}\n`);
   }
   try {
@@ -388,6 +392,19 @@ function on409(
     // best effort
   }
   heartbeatLog(root, `task=${who} http=409 error=${err || "conflict"} stopped`, nowMs);
+}
+
+/** (W3286) What a waited-for post learned: did the server answer, and how long it took. */
+export interface PostOutcome {
+  answered: boolean;
+  elapsedMs: number;
+}
+
+export interface PostOptions {
+  /** Overrides the request limit, for a post charged to a hook run's budget. */
+  limitMs?: number;
+  /** A 409 stops the pair without leaving a stop notice. */
+  noNotice?: boolean;
 }
 
 /**
@@ -401,9 +418,11 @@ export async function postHeartbeat(
   body: string,
   auth: { url: string; token: string },
   label = "",
-): Promise<void> {
+  opts: PostOptions = {},
+): Promise<PostOutcome> {
+  const startedAt = performance.now();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), opts.limitMs ?? deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS);
   (timer as { unref?: () => void }).unref?.();
   let status = 0;
   let text = "";
@@ -433,10 +452,11 @@ export async function postHeartbeat(
     clearTimeout(timer);
   }
   try {
-    handleResponse(deps.root, tid, cid, status, text, clientExit, deps.now(), label);
+    handleResponse(deps.root, tid, cid, status, text, clientExit, deps.now(), label, opts.noNotice);
   } catch {
     // never fatal
   }
+  return { answered: status !== 0, elapsedMs: performance.now() - startedAt };
 }
 
 /**
@@ -451,7 +471,10 @@ export function maybeHeartbeat(deps: HeartbeatDeps): Promise<void> | null {
     const send = gatherHeartbeat(deps, nowSec);
     if (!send || !stampNow(deps.root, nowSec)) return null;
     const body = buildBody(send.ids.cid, send.ids.agent, deps.pluginVersion);
-    return postHeartbeat(deps, send.ids.tid, send.ids.cid, body, send.auth).catch(() => {});
+    return postHeartbeat(deps, send.ids.tid, send.ids.cid, body, send.auth).then(
+      () => {},
+      () => {},
+    );
   } catch {
     return null;
   }
@@ -501,12 +524,14 @@ function gatherHeartbeat(
  * 409 stopped (.heartbeat-stopped) and no proven completion recorded
  * (.heartbeat-completed). With a claim only the heartbeat goes out; without
  * one only the session signal.
+ * (W3286) `review` skips only the completed check: a needs_review completion
+ * keeps the claim for its before_review outcome.
  */
-export function isClaimed(root: string, ids: CacheIds | null): boolean {
+export function isClaimed(root: string, ids: CacheIds | null, review = false): boolean {
   if (!ids || !idsValid(ids.tid, ids.cid)) return false;
   const pair = `${ids.tid}:${ids.cid}`;
   if (readFirstLine(join(stateDir(root), STOPPED)) === pair) return false;
-  if (readFirstLine(join(stateDir(root), COMPLETED)) === pair) return false;
+  if (!review && readFirstLine(join(stateDir(root), COMPLETED)) === pair) return false;
   return true;
 }
 

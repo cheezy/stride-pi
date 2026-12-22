@@ -102,9 +102,12 @@ import { readInstalledVersion } from "./check-plugin-current.js";
 import {
   agentStepPost,
   agentStepPre,
+  completeTarget,
+  newStepBudget,
   postStepClaim,
   postStepComplete,
 } from "./step-events.js";
+import { type HookOutcomeRequest, reviewOutcomeRequest, runWithOutcome } from "./hook-outcome.js";
 import {
   type TaskEnv,
   TASK_ENV_KEYS,
@@ -219,7 +222,14 @@ export default function (pi: ExtensionAPI): void {
       // intentional: never veto /complete on capture/upload failure
     }
 
-    const result = await runHook(hook, ctx);
+    // (W3286, port of stride W3280) started before the section, finished or
+    // failed after it, both inside runHook, so a failed outcome is out before the
+    // block below. One budget covers them and complete started.
+    const budget = newStepBudget();
+    const want = completeTarget(command);
+    const outcome: HookOutcomeRequest | undefined =
+      want === null ? undefined : { hook: "after_doing", want, budget };
+    const result = await runHook(hook, ctx, undefined, outcome);
     if (result && !result.success) {
       return {
         block: true,
@@ -241,7 +251,7 @@ export default function (pi: ExtensionAPI): void {
     // completion request, while the claim is still held. Never reached when
     // the gate blocked above.
     try {
-      await postStepComplete(heartbeatDeps(ctx.cwd), command, ctx.cwd);
+      await postStepComplete(heartbeatDeps(ctx.cwd), command, ctx.cwd, budget);
     } catch {
       // never fatal to the completion
     }
@@ -355,6 +365,9 @@ export default function (pi: ExtensionAPI): void {
     // guarded Tier 2 fallback can see a fresh file, and before runHook so the
     // ordering mirrors stride-hook.sh. Best-effort throughout: nothing here can
     // disturb the already-succeeded /complete.
+    // (W3286) Set only for a task held for review: the only before_review run
+    // that reports an outcome.
+    let reviewOutcome: HookOutcomeRequest | undefined;
     if (hook === "before_review") {
       let sessionId = "";
       try {
@@ -387,20 +400,19 @@ export default function (pi: ExtensionAPI): void {
       // 409 stop message) for a finished task, and the session signal resumes.
       // A 422 proves nothing and writes nothing. Best-effort.
       try {
-        recordCompletedClaim(
-          ctx.cwd,
-          provenCompletionData({
-            ownCandidates: toolOutputCandidates(event.content, event.details),
-            canonicalText: readCanonicalResponse(ctx.cwd),
-            taskId: taskIdFromCommand(command),
-          }),
-        );
+        const proven = provenCompletionData({
+          ownCandidates: toolOutputCandidates(event.content, event.details),
+          canonicalText: readCanonicalResponse(ctx.cwd),
+          taskId: taskIdFromCommand(command),
+        });
+        recordCompletedClaim(ctx.cwd, proven);
+        reviewOutcome = reviewOutcomeRequest(proven);
       } catch {
         // intentional: never disturb the already-succeeded /complete call
       }
     }
 
-    const result = await runHook(hook, ctx);
+    const result = await runHook(hook, ctx, undefined, reviewOutcome);
     if (result && !result.success) {
       reportNonBlockingFailure(ctx, result);
     }
@@ -531,6 +543,7 @@ async function runHook(
   hook: StrideHookName,
   ctx: ExtensionContext,
   extraEnv?: Record<string, string>,
+  outcome?: HookOutcomeRequest,
 ): Promise<HookResult | null> {
   const stridePath = path.join(ctx.cwd, ".stride.md");
   if (!fs.existsSync(stridePath)) return null;
@@ -549,8 +562,12 @@ async function runHook(
   // (W3254) A long section heartbeats between its commands, never before the
   // first; a 409 it gets leaves a notice for the next tool result.
   // (W3266) after_review and after_goal name their activity in the signal.
-  return runHookCommands(hook, commands, ctx.cwd, env, ctx.signal, HOOK_TIMEOUTS_MS[hook], () =>
-    fireHeartbeat(ctx.cwd, sectionActivity(hook)),
+  // (W3286) The outcome posts sit outside the section's own time budget, and an
+  // empty or absent section has already returned, so it reports nothing.
+  return runWithOutcome(heartbeatDeps(ctx.cwd), outcome, () =>
+    runHookCommands(hook, commands, ctx.cwd, env, ctx.signal, HOOK_TIMEOUTS_MS[hook], () =>
+      fireHeartbeat(ctx.cwd, sectionActivity(hook)),
+    ),
   );
 }
 

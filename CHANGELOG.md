@@ -23,6 +23,20 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.31.0] - 2026-12-22
+
+### Added — hook outcomes on the live card (W3286, a port of stride W3280, after stride-opencode's W3285)
+
+- **The live card on `/agents` now shows the last hook outcome.** A run of `## after_doing` on a completion, or of `## before_review` for a task held for review, posts `started` with an `attempt` number before the section's first command, then `finished` or `failed` with `duration_ms`. A `failed` event goes out before the hook returns its failure, with `reason_code: "timed_out"` when the hook's time budget ran out.
+- **`failed_command` is sent:** the failing `.stride.md` command line, cut to 200 code points at a word boundary and redacted by the server. A command's output is never sent.
+- **The posts never change a hook's result.** The outcome posts and `complete started` share one 2-second budget per hook run, and the heartbeat's gates and opt-outs apply. A 409 on an after_doing post gives the stop message once; on a before_review post, after the completion, it stops the claim's posts silently.
+- **`extensions/hook-bridge/hook-outcome.ts`** holds it, and **`hook-outcome.test.ts`** covers it against a stand-in server, including a byte-for-byte comparison with stride's `stride_hook_outcome_event` when that file and `jq` are present.
+
+### Changed
+
+- **`hook-runner.ts`** marks a result `timedOut` when the time limit ended it (never derived from exit 124). The result JSON is unchanged.
+- **`heartbeat.ts`:** `postHeartbeat` takes a per-post limit and a no-notice flag and reports whether the server answered; `isClaimed` can skip the completed check for a before_review outcome.
+
 ## [1.30.0] - 2026-12-18
 
 ### Added — step events on the live card (W3335, a port of stride W3273 and W3274, after stride-opencode's W3334)

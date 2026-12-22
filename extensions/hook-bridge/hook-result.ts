@@ -19,6 +19,9 @@ export interface HookResult {
   exitCode: number;
   output: string;
   failedCommand?: string;
+  // (W3286) Set only when the hook's own time budget ran out; never derived
+  // from an exit code. Not part of the JSON below.
+  timedOut?: boolean;
   durationMs: number;
   // D65: per-command tail-truncated output, populated on the SUCCESS path only
   // so passing-gate output is surfaced as structured data rather than an

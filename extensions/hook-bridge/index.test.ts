@@ -698,7 +698,7 @@ describe("attachments wiring (W2532)", () => {
     const call = source.indexOf("downloadClaimAttachments(ctx.cwd, event.content, event.details");
     assert.ok(call > 0, "the call reads event.content and event.details");
     assert.ok(call > source.indexOf("writeClaimDirtyBaseline(ctx.cwd"), "it runs after the section's finalize");
-    assert.ok(call > source.lastIndexOf("const result = await runHook(hook, ctx)"), "it runs after runHook");
+    assert.ok(call > source.lastIndexOf("const result = await runHook(hook, ctx"), "it runs after runHook");
   });
 });
 

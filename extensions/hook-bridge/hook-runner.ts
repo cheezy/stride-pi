@@ -66,6 +66,7 @@ export async function runHookCommands(
         exitCode: 124,
         output: outputParts.join("\n"),
         failedCommand: command,
+        timedOut: true,
         durationMs: Date.now() - start,
       };
     }
@@ -83,6 +84,7 @@ export async function runHookCommands(
         exitCode: step.exitCode,
         output: outputParts.join("\n"),
         failedCommand: command,
+        ...(step.timedOut ? { timedOut: true } : {}),
         durationMs: Date.now() - start,
       };
     }
@@ -101,6 +103,8 @@ export async function runHookCommands(
 export interface StepResult {
   exitCode: number;
   output: string;
+  /** (W3286) True only when this command was ended by the time limit. */
+  timedOut?: boolean;
 }
 
 export function runOneCommand(
@@ -165,6 +169,7 @@ export function runOneCommand(
       if (timedOut) {
         resolve({
           exitCode: 124,
+          timedOut: true,
           output: `${buffer}\nhook command timed out after ${timeoutMs} ms`,
         });
         return;

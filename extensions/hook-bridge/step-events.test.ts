@@ -390,9 +390,9 @@ describe("step events through the wiring", () => {
     // completion curl run.
     const src = indexSource();
     const handler = src.slice(src.indexOf('if (hook !== "after_doing") return;'), src.indexOf('pi.on("tool_result"'));
-    const gate = handler.indexOf("const result = await runHook(hook, ctx);");
+    const gate = handler.indexOf("const result = await runHook(hook, ctx, undefined, outcome);");
     const block = handler.indexOf("block: true,");
-    const post = handler.indexOf("await postStepComplete(heartbeatDeps(ctx.cwd), command, ctx.cwd);");
+    const post = handler.indexOf("await postStepComplete(heartbeatDeps(ctx.cwd), command, ctx.cwd, budget);");
     assert.ok(gate > 0 && block > gate, "the after_doing gate and its block");
     assert.ok(post > block, "complete started is posted only after the gate passed");
     assert.ok(post < handler.lastIndexOf("return;"), "and before the handler returns to let the curl run");
