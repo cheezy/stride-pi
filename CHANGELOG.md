@@ -39,6 +39,10 @@ The audit also found **zero** GitHub releases without a matching tag, so the rec
 - **The decomposer no longer suggests sub-goals.** A goal cannot contain another goal, and the server refuses one, so both files now say to create separate goals when a new one would need more than 8 tasks, and to keep the tasks of an existing goal in it.
 - **Phase 0 of `stride-subagent-workflow` skips fewer tasks.** Its list skipped every `work` and `defect` task, even a large one with no children or one with a 25+ hour estimate, and every `small` or `medium` goal without that estimate. The decision matrix decomposes all of these.
 
+### Fixed
+
+- The `stride-wait.sh` test for a window shorter than one interval uses a three-second window. With one second, a clock tick on a busy machine could end the wait before its second poll and fail the test. The script is unchanged.
+
 ## [1.32.0] - 2026-12-23
 
 ### Changed — a unit test for every edge case (W3356, a port of stride W3346)
