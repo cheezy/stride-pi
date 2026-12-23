@@ -22,7 +22,7 @@ Creating the goal and its nested tasks is the **terminal action** of this skill.
 
 The batch API has a critical format requirement ONLY documented here:
 - Root key MUST be `"goals"` — NOT `"tasks"` (most common mistake, causes 422 error)
-- Dependencies within goals use array indices `[0, 1, 2]`
+- Dependencies between tasks nested in one goal create use array indices `[0, 1, 2]`
 - Dependencies across goals use identifiers `["W47", "W48"]`
 - Nested tasks MUST follow full `stride-creating-tasks` specification
 - NEVER specify identifiers — they are auto-generated
@@ -99,6 +99,11 @@ Use BEFORE calling:
 - **Single issue/fix** - One problem, one solution
 - **Standalone work** - Doesn't require coordination
 
+### Add a task to an existing goal when:
+- **The goal already exists** - Later work that belongs to an open goal is one `POST /api/tasks` per task with `parent_goal` set to the goal's identifier, not a new goal. See "Adding a Task to an Existing Goal" in `stride-creating-tasks` for the rules.
+
+The batch endpoint cannot do this: it ignores `parent_goal`, and its nested tasks always join the goal they are created with. `parent_goal` cannot be sent when creating a goal either.
+
 ## Batch Endpoint Critical Format
 
 **CRITICAL:** Root key must be `"goals"`, NOT `"tasks"`
@@ -170,9 +175,9 @@ The batch endpoint is `POST /api/tasks/batch` but the JSON must use `"goals"` as
 
 ## Dependency Patterns
 
-### Within goals (use array indices):
+### Within one goal create (use array indices):
 
-When creating tasks within the SAME goal, use array indices because identifiers don't exist yet:
+When creating tasks nested in the SAME goal create, use array indices because identifiers don't exist yet. A task added later with `parent_goal` uses identifiers instead:
 
 ```json
 {
@@ -197,7 +202,7 @@ When creating tasks within the SAME goal, use array indices because identifiers 
 }
 ```
 
-**Why indices?** Tasks don't have identifiers (W47, G12) until AFTER they're created. Within a goal, use position indices (0, 1, 2).
+**Why indices?** Tasks don't have identifiers (W47, G12) until AFTER they're created. Within one goal create, use position indices (0, 1, 2).
 
 ### Across goals or existing tasks (use identifiers):
 
@@ -418,12 +423,12 @@ CORRECT:
 
 ## Implementation Workflow
 
-1. **Decide goal vs. flat** - Is this 25+ hours with related tasks?
+1. **Decide goal vs. flat** - Does the goal already exist? Then stop here and add each task with `parent_goal` (see "Add a task to an existing goal when" above). Otherwise, is this 25+ hours with related tasks?
 2. **Choose endpoint** - Single goal (POST /api/tasks) or batch (POST /api/tasks/batch)?
 3. **Structure goal** - Include goal-level fields (title, type, complexity, description)
 4. **Plan nested tasks** - Break down into logical tasks with dependencies
 5. **Use stride-creating-tasks** - Each nested task needs full specification
-6. **Set dependencies** - Use indices [0, 1, 2] within goal
+6. **Set dependencies** - Use indices [0, 1, 2] within one goal create
 7. **Verify format** - Batch? Root key MUST be "goals"
 8. **Create goal** - Call appropriate endpoint
 9. **Verify creation** - Check response for identifiers
@@ -432,6 +437,7 @@ CORRECT:
 
 ```
 GOAL CREATION DECISION:
+|- Goal already exists? -> POST /api/tasks per task with parent_goal, NOT a new goal
 |- 25+ hours total? -> Create Goal
 |- Multiple related tasks? -> Create Goal
 |- Dependencies between tasks? -> Create Goal
@@ -454,7 +460,7 @@ BATCH GOALS: POST /api/tasks/batch
 }
 
 DEPENDENCY RULES:
-|- Within goal -> Use indices [0, 1, 2]
+|- Within one goal create -> Use indices [0, 1, 2]
 |- Existing tasks -> Use IDs ["W47", "W48"]
 |- Across goals in batch -> DON'T (create sequentially)
 |- Never specify IDs for new tasks (auto-generated)
