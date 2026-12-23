@@ -127,7 +127,9 @@ Note: `title`, `type`, and `description` are preserved exactly as the human prov
   "testing_strategy": {
     "unit_tests": [
       "Test comment render includes inserted_at timestamp",
-      "Test timestamp format is human-readable"
+      "Test timestamp format is human-readable",
+      "Test a comment created just now reads as just now",
+      "Test a comment from last year shows its full date"
     ],
     "integration_tests": [
       "Test task detail view displays comments with timestamps"
@@ -261,11 +263,13 @@ No similar feature exists?
    - Factory/fixture patterns
    - Assertion style
 3. **Generate test cases** based on the task's scope:
-   - `unit_tests`: One per public function being added/modified
+   - `unit_tests`: One per public function being added/modified, and one per `edge_cases` entry
    - `integration_tests`: End-to-end scenarios for the feature
    - `manual_tests`: Visual/UX verification if UI is involved
-   - `edge_cases`: Null inputs, empty lists, concurrent access, permission boundaries
+   - `edge_cases`: Known boundary conditions, such as null inputs, empty lists, concurrent access and permission boundaries
    - `coverage_target`: "100% for new/modified functions"
+
+**Pair every edge case with a unit test.** An edge case is a known boundary condition: the input and the right answer are both settled before any code is written, so a unit test is all the coverage it needs and the only kind that counts. Exploratory testing is different work, there to discover the unknown, and no `edge_cases` entry ever turns into a session. So keep each `edge_cases` entry to one condition and give it a matching entry in `unit_tests` that names the test proving it. "Unit test" here means any automated test of that single condition, including one that has to start a local server to see it. Never list an edge case under `manual_tests`: that list is for what a person has to look at, and for a risk whose outcome you cannot state yet. None of this changes the shape of `testing_strategy` or how the API validates it.
 
 **For defect tasks**, additionally include:
 - A regression test that reproduces the original bug
@@ -638,14 +642,17 @@ The enriched task MUST match the Stride API task schema exactly:
     "unit_tests": [
       "Test paginated query returns correct page size",
       "Test page parameter defaults to 1",
-      "Test out-of-range page returns empty list"
+      "Test out-of-range page returns empty list",
+      "Test a board with no tasks renders the empty state",
+      "Test a full single page of 25 tasks offers no next page",
+      "Test a page parameter that is not a number falls back to page 1"
     ],
     "integration_tests": [
       "Test full pagination flow: load page, click next, verify new results"
     ],
     "manual_tests": [
       "Visual verification of pagination controls",
-      "Test with 0, 1, 25, and 100+ tasks"
+      "Page through a long task list and check the controls stay easy to use"
     ],
     "edge_cases": [
       "Empty task list (0 tasks)",

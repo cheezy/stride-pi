@@ -23,6 +23,17 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.32.0] - 2026-12-23
+
+### Changed — a unit test for every edge case (W3356, a port of stride W3346)
+
+- **The rule.** An edge case is a known boundary condition, so its cover is a unit test, meaning an automated test of that single condition even if it has to start a local server. Exploratory testing is different work: it discovers the unknown.
+- **The reviewer.** Step 4 of both reviewer files already raised an Important `testing` issue for a listed item with no test. For an `edge_cases` item, only a unit test that runs now counts: a skipped test, an integration test that passes through the condition, a manual check and an exploratory session do not. An edge case filed under `manual_tests`, whether a limit, a permission, a point in time or concurrent use, is mapped the same way. A skipped test no longer covers an item in any list. An empty list still raises nothing, and the JSON block and `schema_version` are unchanged.
+- **The workflow.** The implementer writes a test for each entry in `stride-workflow` Step 4 and names it on a redacted line in `completion_notes`. The self-review list and the checklist in `stride-completing-tasks` ask for it too, and reaching the review round cap does not excuse a missing one.
+- **Authoring.** `stride-creating-tasks`, `stride-creating-goals`, `stride-enriching-tasks`, the enricher agent and both decomposer files ask for a matching `unit_tests` entry per edge case, and their examples now have one. A `Boundary` or `Null / empty` matrix row, or any row that repeats an edge case, is never `"manual"`: it names a unit test, or is waived only when the change has no such condition.
+- **No exploratory gate changed.** This port has none: nothing in it starts an exploratory session. A new check fails if text is added that starts one from an edge case.
+- **How it was tested.** `extensions/subagent-dispatch/test-mapping-contract.test.ts` pins each rule. The root `npm test` does not run that folder; `RELEASE.md` step 1 has the command that does.
+
 ## [1.31.0] - 2026-12-22
 
 ### Added — hook outcomes on the live card (W3286, a port of stride W3280, after stride-opencode's W3285)

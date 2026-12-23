@@ -219,7 +219,9 @@ The task object below is what goes inside that `task` key.
   "testing_strategy": {
     "unit_tests": [
       "Test theme preference update",
-      "Test default theme is light"
+      "Test default theme is light",
+      "Test a user who never chose a theme gets the light one",
+      "Test toggling several times in a row saves the last choice"
     ],
     "integration_tests": [
       "Test theme persistence across page loads",
@@ -454,15 +456,17 @@ WRONG (string values for test arrays):
 
 RIGHT (arrays of strings):
 "testing_strategy": {
-  "unit_tests": ["Test valid login", "Test invalid login"],
+  "unit_tests": ["Test valid login", "Test invalid login", "Test login refuses an empty password", "Test login treats SQL in the email field as plain text"],
   "integration_tests": ["Full auth flow"],
-  "edge_cases": ["Empty password", "SQL injection"],
+  "edge_cases": ["Empty password", "SQL in the email field"],
   "coverage_target": "100% for auth module"
 }
 ```
 
 **Valid keys:** `unit_tests`, `integration_tests`, `manual_tests`, `edge_cases`, `coverage_target`
 **All values** must be strings or arrays of strings.
+
+**Pair every edge case with a unit test.** An edge case is a known boundary condition: the input and the right answer are both settled before any code is written, so a unit test is all the coverage it needs and the only kind that counts. Exploratory testing is different work, there to discover the unknown, and no `edge_cases` entry ever turns into a session. So keep each `edge_cases` entry to one condition and give it a matching entry in `unit_tests` that names the test proving it. "Unit test" here means any automated test of that single condition, including one that has to start a local server to see it. Never list an edge case under `manual_tests`: that list is for what a person has to look at, and for a risk whose outcome you cannot state yet. None of this changes the shape of `testing_strategy` or how the API validates it.
 
 ### security_considerations
 
@@ -503,7 +507,7 @@ RIGHT (array of strings):
 
 **Default: whenever the task's `testing_strategy` lists a unit or integration test, send a complete matrix covering all seven categories.** The matrix maps each kind of behaviour to the test that covers it: one row per fixed category, each pointing at an actual test or marked as waived with an `na_reason`. A category that does not fit the task is waived, never dropped; leaving the whole field off because "some rows don't apply" is the mistake this default is here to stop. Do not invent filler rows to fill a category either — waive it.
 
-**A manual-only strategy** (nothing but `manual_tests`) still gets a matrix when those checks try out behaviour that the change introduces or modifies: each row's `test_name` is one of the `manual_tests` entries, and its `type` is `"manual"`. When the manual checks do nothing but read over documentation, wording or configuration, leave the matrix off and give the reason as the next paragraph says.
+**A manual-only strategy** (nothing but `manual_tests`) still gets a matrix when those checks try out behaviour that the change introduces or modifies: each row's `test_name` is one of the `manual_tests` entries, and its `type` is `"manual"`. A `Boundary` or `Null / empty` row, or any other row that repeats an `edge_cases` entry, stands for an edge case, so it is never a `"manual"` one: point it at a unit test, adding that test to `unit_tests`, or waive it only when the change has no such condition. When the manual checks do nothing but read over documentation, wording or configuration, leave the matrix off and give the reason as the next paragraph says.
 
 **Leave it off only for a task with no testable behaviour** — a change confined to documentation, wording or configuration — and say so in one sentence of `description`, such as `No behaviour_test_matrix: this task only changes documentation, so nothing in it can be tested.` Without that sentence a missing matrix reads as something forgotten.
 
