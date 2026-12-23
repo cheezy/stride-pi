@@ -147,6 +147,7 @@ describe("a unit test for every edge case (W3356)", () => {
   it("the round cap does not excuse a missing test", () => {
     once(line(WORKFLOW, "- `testing_strategy` -- write"), "Step 5's round cap excuses none of this: an edge case still without its test after round two is written a test before you complete", WORKFLOW);
     once(read(COMPLETING), "write it now, even when Step 5's round cap has already been reached", COMPLETING);
+    once(line(WORKFLOW, "**After round two, remaining"), "**A missing edge-case test is not settled by recording it:** write the test before you complete, as Step 4 says.", WORKFLOW);
   });
 
   it("an item naming several conditions needs a test for each", () => {
