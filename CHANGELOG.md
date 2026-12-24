@@ -23,7 +23,7 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.33.0] - 2026-12-23
 
 ### Added — `parent_goal`: add a task to an existing goal (W3318, a port of stride W3313)
 
