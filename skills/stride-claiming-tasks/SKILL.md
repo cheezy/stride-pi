@@ -286,6 +286,8 @@ POST /api/tasks/claim
 
 **Critical:** `before_doing_result` is REQUIRED. The API will reject requests without it. The placeholder above satisfies the schema; the real exit code and output are produced by `hook-bridge` after the curl completes.
 
+**The claim command prints nothing but the reply.** No `ls`, `cat`, `echo` or `curl -w` in it: run them as separate commands. `hook-bridge` reads the claim id from this command's output. It can usually pick the reply out of other text, but not from a cut-off reply or two different ones, and then the claim gets no heartbeats and no step events and can expire while you work. If `hook-bridge` warns that it could not save a claim id, do what the warning says at once.
+
 **Send `skills_version`** (from this SKILL.md's frontmatter, currently `"1.0"`) with every claim so the server can detect stale skills. If a claim response includes `skills_update_required`, run `/plugin update stride` (or the equivalent stride-pi update) and retry the claim.
 
 ## Red Flags - STOP

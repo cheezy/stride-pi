@@ -22,6 +22,9 @@
  *   - After a successful claim, the API response is parsed to extract task
  *     metadata and written to `.stride-env-cache` so subsequent hook
  *     commands can reference $TASK_IDENTIFIER, $TASK_TITLE, etc.
+ *     (D518) The response is first found among whatever else the claim command
+ *     printed (claim-reply.ts); a claim that ends without its claim id adds one
+ *     fixed warning line to its own tool result.
  *   - The cache is deleted after after_review fires.
  *   - (W2607) The same claim also saves the response's data object to
  *     `.stride/.task-<IDENTIFIER>.json` (task-file.ts), after the claim-time
@@ -75,6 +78,7 @@ import {
   extractGoalEnvFromResult,
   extractPhaseHookEnvFromResult,
   toolOutputCandidates,
+  toolResultText,
 } from "./after-goal-detector.js";
 import {
   getAfterGoalStatus,
@@ -89,6 +93,7 @@ import {
   appendStopNotice,
   claimLivenessFromOutput,
   isStrideApiCommand,
+  readCacheIds,
   type HeartbeatDeps,
 } from "./heartbeat.js";
 import {
@@ -99,6 +104,7 @@ import {
   type SignalActivity,
 } from "./session-signal.js";
 import { readInstalledVersion } from "./check-plugin-current.js";
+import { CLAIM_WARNING, readClaimOutput } from "./claim-reply.js";
 import {
   agentStepPost,
   agentStepPre,
@@ -266,8 +272,13 @@ export default function (pi: ExtensionAPI): void {
     const hook = detectStrideHook("post", command);
     if (!hook) return;
 
+    // (D518) Pi's content is a list of blocks; every reader below takes text.
+    const output = toolResultText(event.content);
+    // The claim's own reply, "" when its output holds none that can be trusted.
+    let claimReply = "";
+    let warnNoClaimId = false;
+
     if (hook === "before_doing") {
-      const taskEnv = extractTaskEnvFromResult(event.content, event.details);
       // (D142) Persist task IDENTITY only and strip any inherited
       // TASK_BASE_REF / TASK_BASE_REF_TRUSTED. The base is (re)captured and
       // (re)persisted AFTER runHook returns (finalizeBeforeDoing below), once
@@ -277,14 +288,31 @@ export default function (pi: ExtensionAPI): void {
       // (W2607) The identity the cache held BEFORE this claim, so the claim can
       // delete the previous task's file once the cache no longer names it.
       const priorEnv = loadEnvCache(ctx.cwd);
+      // (D518) A claim command can print other text around the reply. The task's
+      // identity, the claim id, the task file and the attachments all come from
+      // the one reply found in THIS call's own output, so they can never name
+      // different claims.
+      const claim = readClaimOutput(
+        toolOutputCandidates(output, event.details)[0] ?? "",
+        priorEnv.TASK_CLAIM_ID ?? "",
+      );
+      claimReply = claim.text;
+      const taskEnv = taskEnvFromReply(claimReply);
       // (W3254) TASK_CLAIM_ID and AGENT_NAME come from this claim's own
       // output, and only when it names the task just parsed.
       const resolved = applyClaimLiveness(
         resolveClaimEnvCache(taskEnv, priorEnv),
         taskEnv,
-        claimLivenessFromOutput(event.content, event.details, taskEnv.TASK_ID),
+        claimLivenessFromOutput(claimReply, undefined, taskEnv.TASK_ID),
       );
       if (resolved) writeEnvCache(ctx.cwd, resolved);
+      // (D518) Tell the agent when this claim ends without its id on disk, where
+      // the heartbeat reads it. An older server sends no id, and a refused claim
+      // has nothing to report on.
+      if (claim.kind === "reply" || claim.kind === "unreadable") {
+        const saved = resolved?.TASK_CLAIM_ID;
+        warnNoClaimId = saved === undefined || readCacheIds(ctx.cwd)?.cid !== saved;
+      }
       // (W3335, port of stride W3273) claim finished, in the background, once
       // this claim's own response proved the task and its claim id and the
       // cache names the same pair. Never awaited.
@@ -320,7 +348,7 @@ export default function (pi: ExtensionAPI): void {
         // claim writes nothing, deletes nothing, and leaves any earlier file
         // untouched.
         recordTaskFile: () => {
-          recordClaimedTask(ctx.cwd, event.content, event.details, priorEnv);
+          recordClaimedTask(ctx.cwd, claimReply, undefined, priorEnv);
         },
       });
     }
@@ -336,7 +364,7 @@ export default function (pi: ExtensionAPI): void {
           cwd: ctx.cwd,
           command,
           ...readFinalizerEnv(ctx.cwd),
-          hookEnv: extractPhaseHookEnvFromResult(event.content, event.details, "before_review"),
+          hookEnv: extractPhaseHookEnvFromResult(output, event.details, "before_review"),
         });
       } catch {
         // intentional: never disturb the already-succeeded /complete call
@@ -353,7 +381,7 @@ export default function (pi: ExtensionAPI): void {
     // file from the agent's `| tee` survives; a complete current output
     // overwrites a stale prior-call file.
     if (hook === "before_review" || hook === "after_review") {
-      for (const raw of toolOutputCandidates(event.content, event.details)) {
+      for (const raw of toolOutputCandidates(output, event.details)) {
         if (writeCanonicalResponse(ctx.cwd, raw)) break;
       }
     }
@@ -377,7 +405,7 @@ export default function (pi: ExtensionAPI): void {
       }
       recordLoopStateForCompletion({
         cwd: ctx.cwd,
-        ownCandidates: toolOutputCandidates(event.content, event.details),
+        ownCandidates: toolOutputCandidates(output, event.details),
         canonicalText: readCanonicalResponse(ctx.cwd),
         taskId: taskIdFromCommand(command),
         sessionId,
@@ -388,7 +416,7 @@ export default function (pi: ExtensionAPI): void {
       try {
         deleteTaskFileAfterCompletion(
           ctx.cwd,
-          toolOutputCandidates(event.content, event.details),
+          toolOutputCandidates(output, event.details),
           loadEnvCache(ctx.cwd),
         );
       } catch {
@@ -401,7 +429,7 @@ export default function (pi: ExtensionAPI): void {
       // A 422 proves nothing and writes nothing. Best-effort.
       try {
         const proven = provenCompletionData({
-          ownCandidates: toolOutputCandidates(event.content, event.details),
+          ownCandidates: toolOutputCandidates(output, event.details),
           canonicalText: readCanonicalResponse(ctx.cwd),
           taskId: taskIdFromCommand(command),
         });
@@ -437,7 +465,7 @@ export default function (pi: ExtensionAPI): void {
       // bounded by the module's own 120 s budget. Never fatal, nothing on
       // stdout.
       try {
-        await downloadClaimAttachments(ctx.cwd, event.content, event.details, { fetch });
+        await downloadClaimAttachments(ctx.cwd, claimReply, undefined, { fetch });
       } catch {
         // intentional: never disturb the already-succeeded claim
       }
@@ -451,7 +479,7 @@ export default function (pi: ExtensionAPI): void {
     // detector reads the canonical file FIRST (D118 read side) via the
     // injected reader, falling back to the tool-output candidates.
     const canonicalReader = () => readCanonicalResponse(ctx.cwd);
-    await runAfterGoalAndCleanup(hook, !result || result.success, event.content, event.details, {
+    await runAfterGoalAndCleanup(hook, !result || result.success, output, event.details, {
       hasAfterGoal: (content, details) => responseHasAfterGoal(content, details, canonicalReader),
       extractGoalEnv: (content, details) =>
         extractGoalEnvFromResult(content, details, canonicalReader),
@@ -477,6 +505,11 @@ export default function (pi: ExtensionAPI): void {
         deleteDiffArtifacts(ctx.cwd);
       },
     });
+
+    // (D518) One more text block; the reply, the exit code and isError stay.
+    if (warnNoClaimId) {
+      return { content: [...event.content, { type: "text" as const, text: CLAIM_WARNING }] };
+    }
   });
 
   // (W3254) The stop notice and the claim heartbeat after every tool call, of
@@ -510,8 +543,9 @@ export default function (pi: ExtensionAPI): void {
   //
   // All the logic lives in advisory-continuation.ts, which is Pi-free and takes
   // `fetch` as a parameter. This site is the only place the real global fetch is
-  // supplied, and it is unreachable from the test suite -- which is what makes
-  // "the API is never called from a test" structural rather than a convention.
+  // supplied to it. Plain `node --test` cannot load this file; the tests that do
+  // (heartbeat-wiring.test.ts, behind a module hook) replace globalThis.fetch for
+  // every test and never fire this event, so no test calls the API.
   pi.on("before_agent_start", async (_event, ctx) => {
     let sessionId = "";
     try {
@@ -687,61 +721,16 @@ function readBashCommand(input: unknown): string | null {
 }
 
 /**
- * Extract task metadata from a tool_result for a claim curl. The response may
- * surface in three shapes (mirroring stride-hook.sh:110-130):
- *
- *   1. event.details.output (BashToolDetails) — preferred, structured
- *   2. event.content (string) — fallback, raw stdout
- *
- * Inside either, the body may be a wrapper `{stdout: "<json>"}` (Claude Code
- * tooling), the raw `{data: {...}}` API envelope, or the unwrapped `{id, ...}`
- * task object.
+ * Task metadata from a claim reply: the `{data: {...}}` API envelope, or the
+ * unwrapped `{id, ...}` task object. `reply` is what readClaimOutput found, one
+ * JSON document or "", which gives an empty env.
  */
-function extractTaskEnvFromResult(content: unknown, details: unknown): TaskEnv {
-  const candidates: string[] = [];
-
-  if (details && typeof details === "object") {
-    const output = (details as Record<string, unknown>).output;
-    if (typeof output === "string") candidates.push(output);
-  }
-  if (typeof content === "string") candidates.push(content);
-
-  for (const candidate of candidates) {
-    const task = parseTaskJson(candidate);
-    if (task) return taskToEnv(task);
-  }
-  return {};
-}
-
-function parseTaskJson(raw: string): Record<string, unknown> | null {
-  if (!raw) return null;
-  const text = raw.trim();
-  if (!text) return null;
-
-  let parsed: unknown;
+function taskEnvFromReply(reply: string): TaskEnv {
   try {
-    parsed = JSON.parse(text);
+    const task = extractTaskObject(JSON.parse(reply));
+    return task ? taskToEnv(task) : {};
   } catch {
-    return null;
-  }
-
-  // {stdout: "<inner-json>"} wrapper
-  if (parsed && typeof parsed === "object" && "stdout" in (parsed as object)) {
-    const inner = (parsed as Record<string, unknown>).stdout;
-    if (typeof inner === "string") {
-      const innerParsed = safeParse(inner);
-      if (innerParsed) return extractTaskObject(innerParsed);
-    }
-  }
-
-  return extractTaskObject(parsed);
-}
-
-function safeParse(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
+    return {};
   }
 }
 

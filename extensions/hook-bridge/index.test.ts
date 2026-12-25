@@ -535,8 +535,9 @@ describe("resolveFinalizeBeforeDoingEnv — post-section base + trust marker (D1
 });
 
 // (W2607) The claim branch and the after_review cleanup, wired exactly as
-// index.ts wires them -- minus index.ts, which imports the Pi runtime and
-// cannot be loaded here (the same approach as after-goal-runner.test.ts).
+// index.ts wires them -- minus index.ts, which imports the Pi runtime and is not
+// loaded here (the same approach as after-goal-runner.test.ts). The claims in
+// heartbeat-wiring.test.ts do load it, behind a module hook.
 describe("task file wiring (W2607)", () => {
   function withTmpDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stride-pi-index-"));
@@ -693,10 +694,10 @@ describe("attachments wiring (W2532)", () => {
     }
   });
 
-  it("index.ts downloads from this tool_result's own content, after the before_doing section", () => {
+  it("index.ts downloads from the reply found in this tool_result's own output, after the before_doing section", () => {
     const source = fs.readFileSync(new URL("./index.ts", import.meta.url), "utf-8");
-    const call = source.indexOf("downloadClaimAttachments(ctx.cwd, event.content, event.details");
-    assert.ok(call > 0, "the call reads event.content and event.details");
+    const call = source.indexOf("downloadClaimAttachments(ctx.cwd, claimReply, undefined");
+    assert.ok(call > 0, "the call reads the claim reply found in the output");
     assert.ok(call > source.indexOf("writeClaimDirtyBaseline(ctx.cwd"), "it runs after the section's finalize");
     assert.ok(call > source.lastIndexOf("const result = await runHook(hook, ctx"), "it runs after runHook");
   });

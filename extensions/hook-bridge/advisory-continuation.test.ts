@@ -5,8 +5,9 @@
  * by discipline: `decideAdvisoryContinuation` takes `fetch` as a parameter, so
  * every test passes a stub or `neverFetch`, and nothing in this file can reach
  * the network (pitfall W742: no globalThis monkeypatch). The only file that
- * passes the real global `fetch` is index.ts, which imports the Pi runtime and
- * therefore cannot load under `node --test` at all.
+ * passes the real global `fetch` is index.ts, which imports the Pi runtime. Only
+ * heartbeat-wiring.test.ts loads it, behind a module hook, with
+ * globalThis.fetch replaced, and it never fires `before_agent_start`.
  */
 
 import { describe, it } from "node:test";

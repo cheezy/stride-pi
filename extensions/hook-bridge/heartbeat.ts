@@ -602,7 +602,8 @@ export function plainClaimId(value: unknown): number | null {
  * cache. The claim id is the response root's `claim_id`, taken only when the
  * same root's `data.id` is the task the cache now names (`taskId`), so an
  * output that is not this claim's response writes nothing. AGENT_NAME is the
- * server's before_doing hook env value from the same output. Both are "" when
+ * server's before_doing hook env value from the same output, and the only one
+ * used. (D518) An env that names another task proves nothing. Both are "" when
  * absent; buildBody re-checks the agent name's characters before sending it.
  */
 export function claimLivenessFromOutput(
@@ -630,6 +631,7 @@ export function claimLivenessFromOutput(
       const cid = plainClaimId(root.claim_id);
       if (cid === null) return none;
       const env = extractPhaseHookEnvFromResult(text, undefined, "before_doing");
+      if ((env.TASK_ID ?? taskId) !== taskId) return none;
       return { claimId: String(cid), agentName: env.AGENT_NAME ?? "" };
     }
     return none;

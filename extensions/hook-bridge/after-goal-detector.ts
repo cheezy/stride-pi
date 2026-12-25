@@ -43,11 +43,24 @@ const PROTO_POLLUTION_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 export type CanonicalReader = () => string | null;
 
 /**
+ * (D518) The text of a tool result's `content`. Pi hands it over as a list of
+ * content blocks, not as a string, so a reader of the raw value finds nothing.
+ * The text blocks are joined; a string is passed on; anything else is "".
+ */
+export function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n");
+}
+
+/**
  * The tool-output candidate strings to inspect, in priority order:
  * event.details.output (preferred, structured) then event.content
- * (fallback raw stdout). Mirrors extractTaskEnvFromResult in index.ts.
- * Exported so index.ts can pick the first complete-JSON candidate to
- * capture to the canonical file.
+ * (the text toolResultText took from it). Exported so index.ts can pick
+ * the first complete-JSON candidate to capture to the canonical file.
  */
 export function toolOutputCandidates(content: string, details: unknown): string[] {
   const candidates: string[] = [];

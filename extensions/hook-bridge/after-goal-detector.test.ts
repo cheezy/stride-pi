@@ -10,6 +10,7 @@ import {
   extractPhaseHookEnvFromResult,
   responseHasAfterGoal,
   toolOutputCandidates,
+  toolResultText,
 } from "./after-goal-detector.ts";
 import {
   readCanonicalResponse,
@@ -50,6 +51,25 @@ const FULL = afterGoalResponse({
 // A harness-truncated candidate: cut before the after_goal entry appears, so it
 // is invalid JSON AND carries no after_goal — exactly the payload D118 rescues.
 const TRUNCATED = FULL.slice(0, FULL.indexOf("after_goal"));
+
+describe("toolResultText (D518)", () => {
+  it("takes the text of Pi's content blocks, unchanged, and a string as it is", () => {
+    assert.equal(toolResultText([{ type: "text", text: FULL }]), FULL);
+    assert.equal(toolResultText(FULL), FULL);
+  });
+
+  it("joins text blocks with a newline and skips every other block", () => {
+    const image = { type: "image", data: "x", mimeType: "image/png" };
+    assert.equal(toolResultText([{ type: "text", text: "a" }, image, { type: "text", text: "b" }]), "a\nb");
+    assert.equal(toolResultText([image]), "");
+  });
+
+  it("is empty for no content and for blocks it does not know", () => {
+    for (const content of [[], undefined, null, 7, {}, [null, "x", { type: "text" }, { type: "text", text: 1 }]]) {
+      assert.equal(toolResultText(content), "");
+    }
+  });
+});
 
 describe("toolOutputCandidates", () => {
   it("prefers details.output, then content", () => {

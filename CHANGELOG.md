@@ -23,6 +23,19 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Fixed
+
+- **A claim keeps its claim id when the command prints other text** (D518, a port of stride D511). The bridge read the claim command's whole output as one JSON document, so a directory listing before the curl, or a line after it, lost the claim id, the `.stride/.task-<IDENTIFIER>.json` file and the attachments with no warning, and left the previous task's identity in `.stride-env-cache`. The claim then sent no heartbeats and no step events and could expire during the work. The bridge now takes the one claim reply out of that call's own output. It never uses a response saved by an earlier call, nor an object inside a reply that lost its beginning or end, and the check that the reply's task is the one being recorded is unchanged.
+- **The bridge reads Pi's own tool results** (D518). Pi 0.67.68 hands a command's output over as a list of content blocks, but the bridge looked for a string, or for a `details.output` that Pi's `bash` tool does not set. So it missed even a clean claim reply, and a completion's reply too: the loop-state record, the end of the finished claim's heartbeat and the no-review cleanup of the task file never ran from it. It now reads the text blocks. The tests did not catch this because they passed strings; new ones run `index.ts` itself with results in Pi's shape.
+- **A claim that ends without its id says so** (D518). When there is no reply, a cut-off one, a whole one with a cut-off object after it, two that differ, or one that repeats the claim id already stored, the bridge adds one fixed line to the claim's tool result: what the claim loses and how to repair it. It quotes no reply text, token or URL and never fails the call. An older server's reply with no `claim_id`, and a refused claim, add nothing.
+- A claim reply whose `hook.env` names another task than its own `data` saves no claim id (D518).
+
+### Changed
+
+- `stride-claiming-tasks` says that the claim command prints nothing but the reply (D518).
+
 ## [1.33.0] - 2026-12-23
 
 ### Added — `parent_goal`: add a task to an existing goal (W3318, a port of stride W3313)
