@@ -23,7 +23,7 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [1.34.0] - 2026-12-28
+## [1.34.0] - 2026-12-29
 
 ### Security (D605, a port of stride D600)
 
