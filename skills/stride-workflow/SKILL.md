@@ -85,6 +85,7 @@ Whether you arrive here from a creation request or the build loop, **a claim fai
 2. **`.stride.md`** -- Contains hook commands for each lifecycle phase
    - If missing: Ask user to create it
    - Verify sections exist: `## before_doing`, `## after_doing`, `## before_review`, `## after_review`, `## after_goal`
+   - If `.stride` is a link, stop: ask for a real folder.
 
 3. **Is this install out of date?** Pi runs whatever copy of these skills is installed, so a fix that has shipped on main changes nothing until the user re-installs. Find out once, with `<skill-dir>` standing for the folder that holds this SKILL.md (the location Pi gives for this skill, minus the trailing `/SKILL.md`):
 

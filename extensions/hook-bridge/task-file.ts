@@ -41,6 +41,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { loopStateFieldsFrom, peelPayloadRoot } from "./loop-state.ts";
+import { blocksStateFile, strideDirUsable, writeStateFile } from "./state-file.ts";
 
 const TASK_STEM_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID_RE = /^[0-9]{1,20}$/;
@@ -111,34 +112,15 @@ export function writeTaskFile(cwd: string, data: Record<string, unknown>): strin
     warn("stride-pi: the claimed task has no safe identifier or id; not writing the task file\n");
     return null;
   }
-  const dir = path.join(cwd, ".stride");
   const dest = taskFilePath(cwd, stem);
-  let tmp = "";
-  try {
-    // A rename onto a directory, fifo or socket would put the file where no
-    // reader looks; refuse it, as the shell writer does.
-    if (fs.existsSync(dest) && !fs.statSync(dest).isFile()) {
-      warn("stride-pi: task-file path is not a regular file; not recording\n");
-      return null;
-    }
-    fs.mkdirSync(dir, { recursive: true });
-    tmp = path.join(
-      dir,
-      `task-file.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
-    );
-    // Exactly the parsed object, compact — no pretty-printing, no filtering.
-    fs.writeFileSync(tmp, JSON.stringify(data) + "\n", { encoding: "utf-8", mode: 0o600 });
-    fs.renameSync(tmp, dest);
-    return dest;
-  } catch {
-    try {
-      if (tmp) fs.rmSync(tmp, { force: true });
-    } catch {
-      /* best effort */
-    }
-    warn("stride-pi: could not write the task file; continuing\n");
+  if (strideDirUsable(cwd) && blocksStateFile(dest)) {
+    warn("stride-pi: task-file path is not a regular file; not recording\n");
     return null;
   }
+  // Exactly the parsed object, compact — no pretty-printing, no filtering.
+  if (writeStateFile(dest, JSON.stringify(data) + "\n")) return dest;
+  warn("stride-pi: could not write the task file; continuing\n");
+  return null;
 }
 
 /** The task identity the env cache carries. */
@@ -201,7 +183,7 @@ function stemForEnv(env: TaskFileEnv): string | null {
  */
 export function deleteTaskFileForEnv(cwd: string, env: TaskFileEnv): void {
   const stem = stemForEnv(env);
-  if (!stem) return;
+  if (!stem || !strideDirUsable(cwd)) return;
   const dest = taskFilePath(cwd, stem);
   try {
     fs.rmSync(dest, { force: true });

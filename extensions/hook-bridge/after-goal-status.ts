@@ -13,6 +13,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { readTextFile, strideDirUsable, writeStateFile } from "./state-file.ts";
+
 /**
  * Canonical API-response file, relative to the project cwd (D118). index.ts
  * writes the full `/complete` (or `/claim`) response here so the after_goal
@@ -67,6 +69,9 @@ function sanitizeEnv(env: unknown): Record<string, string> {
   return result;
 }
 
+/** The limit on the whole status request. */
+const STATUS_TIMEOUT_MS = 10_000;
+
 /**
  * D119 fresh-call fallback: ask the server whether this task's completion
  * armed its parent goal's after_goal hook, via
@@ -96,6 +101,8 @@ export async function getAfterGoalStatus(opts: {
     resp = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
+      redirect: "manual",
+      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
     });
   } catch {
     return disarmed(); // network error → no-op
@@ -130,9 +137,10 @@ export async function getAfterGoalStatus(opts: {
  * after_goal detector unchanged.
  */
 export function readCanonicalResponse(cwd: string): string | null {
+  if (!strideDirUsable(cwd)) return null;
   let text: string;
   try {
-    text = fs.readFileSync(canonicalPath(cwd), "utf8");
+    text = readTextFile(canonicalPath(cwd));
   } catch {
     return null; // absent or unreadable
   }
@@ -159,11 +167,5 @@ export function writeCanonicalResponse(cwd: string, text: string): boolean {
   } catch {
     return false; // never overwrite a good file with non-JSON garbage
   }
-  try {
-    fs.mkdirSync(path.join(cwd, ".stride"), { recursive: true });
-    fs.writeFileSync(canonicalPath(cwd), text);
-    return true;
-  } catch {
-    return false; // best-effort — never block on a write failure
-  }
+  return writeStateFile(canonicalPath(cwd), text);
 }

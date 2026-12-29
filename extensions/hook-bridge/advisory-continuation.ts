@@ -27,6 +27,7 @@ import * as path from "node:path";
 
 import type { FetchFn } from "./after-goal-status.js";
 import { LOOP_STATE_FILE, loopStateSafe, readLoopState } from "./loop-state.ts";
+import { readTextFile, removeStateFile, writeStateFile } from "./state-file.ts";
 import { readStrideAuth, type StrideAuth } from "./stride-auth.ts";
 
 /**
@@ -121,7 +122,7 @@ export function advisoryMaxInjections(
 export function readInjectionCount(cwd: string, key: string): number {
   let line: string;
   try {
-    line = fs.readFileSync(path.join(cwd, ADVISORY_COUNTER_FILE), "utf8");
+    line = readTextFile(path.join(cwd, ADVISORY_COUNTER_FILE));
   } catch {
     return 0;
   }
@@ -133,34 +134,12 @@ export function readInjectionCount(cwd: string, key: string): number {
 
 /** Persist the new count. False when it could not be written. */
 export function recordInjection(cwd: string, key: string, count: number): boolean {
-  const dest = path.join(cwd, ADVISORY_COUNTER_FILE);
-  try {
-    // The same guard writeLoopState uses, for the same reason: `mode` is
-    // ignored when the file already exists, and writeFileSync follows a
-    // symlink, so a pre-existing non-regular destination would be followed and
-    // its target overwritten. Refuse instead.
-    if (fs.existsSync(dest) && !fs.statSync(dest).isFile()) return false;
-    // Derived, not a second literal: a move of ADVISORY_COUNTER_FILE must take
-    // the directory with it.
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(
-      dest,
-      `${key} ${count}\n`,
-      { encoding: "utf-8", mode: 0o600 },
-    );
-    return true;
-  } catch {
-    return false;
-  }
+  return writeStateFile(path.join(cwd, ADVISORY_COUNTER_FILE), `${key} ${count}\n`);
 }
 
 /** Best-effort unlink. Called only where the loop state itself is gone or moot. */
 export function resetInjectionCounter(cwd: string): void {
-  try {
-    fs.rmSync(path.join(cwd, ADVISORY_COUNTER_FILE), { force: true });
-  } catch {
-    /* best effort */
-  }
+  removeStateFile(cwd, ADVISORY_COUNTER_FILE);
 }
 
 /**
@@ -223,6 +202,7 @@ export async function nextClaimableIdentifier(opts: {
         Authorization: `Bearer ${token}`,
         Accept: "application/json",
       },
+      redirect: "manual",
       signal,
     });
   } catch {

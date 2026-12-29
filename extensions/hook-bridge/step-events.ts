@@ -34,7 +34,6 @@
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   openSync,
   closeSync,
   readFileSync,
@@ -52,15 +51,15 @@ import {
   liveReportingEnvOff,
   liveReportingFileOff,
   postHeartbeat,
-  readAuth,
   readCacheIds,
   stateDir,
-  writeAtomic,
   type CacheIds,
   type HeartbeatDeps,
   type PostOptions,
   type PostOutcome,
 } from "./heartbeat.ts";
+import { ensureStrideDir, readTextFile, strideDirUsable, writeStateFile } from "./state-file.ts";
+import { readAuth } from "./stride-auth.ts";
 
 /** The workflow_steps names a skipped event may carry: the steps the server accepts. */
 export const STEP_EVENT_NAMES: readonly string[] = [
@@ -80,7 +79,7 @@ export const STEP_REASON_CODES: readonly string[] = [
 ];
 /** With complete started, a request holds at most 20 events. */
 export const MAX_SKIPPED = 19;
-/** A skipped event's reason is cut to this many code points, as the server counts. */
+/** A skipped event's reason holds at most this many code points, as the server counts. */
 export const REASON_MAX_CODE_POINTS = 200;
 /** The server takes duration_ms in 0..2147483647. */
 export const DURATION_MAX = 2_147_483_647;
@@ -143,10 +142,20 @@ export function agentStepEvent(step: string, state: string, durationMs?: number)
   return `${ev}}`;
 }
 
-/** The first `max` code points of a string, as jq's `.[0:n]` slices it. */
-export function cutCodePoints(text: string, max: number): string {
+const SPACE = " \t\r\n";
+
+/**
+ * A text of at most `max` code points, as stride's jq filter cuts it: a longer
+ * one ends at its last whole word within them, and is "" when none fits. Half a
+ * secret would pass the server's redaction, which knows only whole ones.
+ */
+export function cutAtWord(text: string, max: number): string {
   const points = Array.from(text);
-  return points.length <= max ? text : points.slice(0, max).join("");
+  if (points.length <= max) return text;
+  let end = max;
+  if (!SPACE.includes(points[max])) while (end > 0 && !SPACE.includes(points[end - 1])) end--;
+  while (end > 0 && SPACE.includes(points[end - 1])) end--;
+  return points.slice(0, end).join("");
 }
 
 /**
@@ -167,7 +176,7 @@ export function jqString(text: string): string {
  * by commas, or "": one per workflow_steps entry with dispatched false whose
  * name is an accepted step, in payload order, at most MAX_SKIPPED. Keys in a
  * fixed order: step, state, reason_code (only one of the six codes), reason
- * (only a string, cut to 200 code points). stride's jq filter, written out.
+ * (only a string, cut by cutAtWord and left out when nothing is left). stride's jq filter, written out.
  */
 export function skippedEvents(payload: unknown): string {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "";
@@ -185,7 +194,8 @@ export function skippedEvents(payload: unknown): string {
       ev += `,"reason_code":"${rec.reason_code}"`;
     }
     if (typeof rec.reason === "string") {
-      ev += `,"reason":${jqString(cutCodePoints(rec.reason, REASON_MAX_CODE_POINTS))}`;
+      const reason = cutAtWord(rec.reason, REASON_MAX_CODE_POINTS);
+      if (reason !== "" || rec.reason === "") ev += `,"reason":${jqString(reason)}`;
     }
     out.push(`${ev}}`);
   }
@@ -344,8 +354,7 @@ export function strideDirReal(root: string): boolean {
  */
 export function markSent(root: string, tid: string, cid: string, name: string): boolean {
   try {
-    mkdirSync(stateDir(root), { recursive: true });
-    if (!strideDirReal(root)) return false;
+    if (!ensureStrideDir(root)) return false;
     const fd = openSync(join(stateDir(root), `${SENT}${tid}.${cid}.${name}`), "wx");
     closeSync(fd);
     return true;
@@ -385,11 +394,13 @@ export function claimedPair(deps: HeartbeatDeps, review = false): CacheIds | nul
   try {
     const { root } = deps;
     if (!existsSync(join(root, STRIDE_MD))) return null;
+    // Nothing is read or sent on the strength of a .stride that is a link.
+    if (!strideDirUsable(root)) return null;
     if (liveReportingEnvOff(deps.env)) return null;
     if (!existsSync(join(root, ENV_CACHE))) return null;
     const ids = readCacheIds(root);
     if (!ids || !isClaimed(root, ids, review)) return null;
-    if (liveReportingFileOff(readFileSync(join(root, STRIDE_MD), "utf8"))) return null;
+    if (liveReportingFileOff(readTextFile(join(root, STRIDE_MD)))) return null;
     return ids;
   } catch {
     return null;
@@ -433,8 +444,6 @@ export function postStep(deps: HeartbeatDeps, p: StepPost): Promise<PostOutcome 
     if (p.wantCid !== "" && p.wantCid !== ids.cid) return null;
     const auth = readAuth(deps.root);
     if (!auth) return null;
-    // Nothing goes out through a symlinked .stride/, marker or not.
-    if (existsSync(stateDir(deps.root)) && !strideDirReal(deps.root)) return null;
     if (p.mark !== null && !markSent(deps.root, ids.tid, ids.cid, p.mark)) return null;
     // A step post names no agent (the heartbeat already does).
     const body = buildBody(ids.cid, "", deps.pluginVersion, p.events);
@@ -570,12 +579,8 @@ export function agentStepPre(deps: HeartbeatDeps, event: unknown): Promise<unkno
     const step = agentStepName(readDispatchAgent(event.input));
     if (!step) return null;
     const key = readToolCallId(event) || "_";
-    try {
-      mkdirSync(stateDir(deps.root), { recursive: true });
-      if (strideDirReal(deps.root)) writeAtomic(stampFile(deps.root, ids.tid, ids.cid, step, key), `${Math.floor(deps.now())}\n`);
-    } catch {
-      // no stamp: finished then carries no duration
-    }
+    // With no stamp, finished carries no duration.
+    writeStateFile(stampFile(deps.root, ids.tid, ids.cid, step, key), `${Math.floor(deps.now())}\n`);
     return postStep(deps, {
       wantTid: ids.tid,
       wantCid: ids.cid,
@@ -608,7 +613,7 @@ export function takeStamp(path: string): number | null {
   }
   let line = "";
   try {
-    line = (readFileSync(taken, "utf8").split("\n")[0] ?? "").replace(/\r$/, "");
+    line = (readTextFile(taken).split("\n")[0] ?? "").replace(/\r$/, "");
   } catch {
     line = "";
   }

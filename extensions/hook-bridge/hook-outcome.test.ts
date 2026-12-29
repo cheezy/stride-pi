@@ -24,13 +24,13 @@ import { takeStopNotice, type HeartbeatDeps } from "./heartbeat.ts";
 import { runHookCommands } from "./hook-runner.ts";
 import type { HookResult } from "./hook-result.ts";
 import {
-  cutCommand,
   hookOutcomeEvent,
   nextHookAttempt,
   reviewOutcomeRequest,
   runWithOutcome,
   type HookOutcomeRequest,
 } from "./hook-outcome.ts";
+import { cutAtWord } from "./step-events.ts";
 import { newStepBudget, postStepClaim, postStepComplete, type StepBudget } from "./step-events.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -301,10 +301,10 @@ describe("requests match the stride reference bytes", () => {
   ];
 
   it("cuts failed_command to at most 200 code points at a word boundary", () => {
-    for (const command of commands) assert.ok(Array.from(cutCommand(command)).length <= 200);
-    assert.equal(cutCommand(long), `echo ${"a".repeat(190)}`);
-    assert.equal(cutCommand(`${"x".repeat(200)} tail`), "x".repeat(200));
-    assert.equal(cutCommand("y".repeat(201)), "");
+    for (const command of commands) assert.ok(Array.from(cutAtWord(command, 200)).length <= 200);
+    assert.equal(cutAtWord(long, 200), `echo ${"a".repeat(190)}`);
+    assert.equal(cutAtWord(`${"x".repeat(200)} tail`, 200), "x".repeat(200));
+    assert.equal(cutAtWord("y".repeat(201), 200), "");
   });
 
   it("builds every event as stride_hook_outcome_event does", (t) => {

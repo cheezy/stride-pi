@@ -14,8 +14,6 @@ import {
   TRUNC_MARKER,
   captureChangedFiles,
   captureClaimDirtyBaseline,
-  extractApiBase,
-  extractToken,
   finalizeAfterDoing,
   putChangedFiles,
   readClaimDirtyBaseline,
@@ -43,6 +41,20 @@ function gitCommit(cwd: string, msg: string): string {
 
 function mktemp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "stride-pi-cf-"));
+}
+
+/** A project folder with usable, made-up credentials. */
+function mkproject(): string {
+  const dir = mktemp();
+  writeAuthFile(dir);
+  return dir;
+}
+
+function writeAuthFile(dir: string, base = "https://api.example.com", token = "tok-fixture"): void {
+  fs.writeFileSync(
+    path.join(dir, ".stride_auth.md"),
+    `- **API URL:** \`${base}\`\n- **API Token:** \`${token}\`\n`,
+  );
 }
 
 interface FetchCall {
@@ -322,35 +334,6 @@ describe("captureChangedFiles when git binary is unavailable", () => {
   });
 });
 
-describe("extractApiBase / extractToken", () => {
-  it("extracts the base URL from a curl command", () => {
-    const cmd =
-      'curl -X PATCH "https://www.stridelikeaboss.com/api/tasks/W741/complete" -H "Authorization: Bearer abc"';
-    assert.equal(extractApiBase(cmd), "https://www.stridelikeaboss.com");
-  });
-
-  it("extracts a base URL with a port", () => {
-    const cmd = 'curl http://localhost:4000/api/tasks/claim -d "{}"';
-    assert.equal(extractApiBase(cmd), "http://localhost:4000");
-  });
-
-  it("extracts the Bearer token, stripping the scheme prefix", () => {
-    const cmd =
-      'curl -H "Authorization: Bearer stride_dev_abc.123-XYZ/+_=" https://example.com/api/tasks/next';
-    assert.equal(extractToken(cmd), "stride_dev_abc.123-XYZ/+_=");
-  });
-
-  it("returns null when there is no URL or token", () => {
-    assert.equal(extractApiBase("echo hello"), null);
-    assert.equal(extractToken("echo hello"), null);
-  });
-
-  it("returns null on empty input", () => {
-    assert.equal(extractApiBase(""), null);
-    assert.equal(extractToken(""), null);
-  });
-});
-
 describe("putChangedFiles (fetch mocked)", () => {
   let stub: FetchStub | null = null;
 
@@ -457,7 +440,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
   });
 
   it("captures, writes the snapshot, and PUTs it when everything is available", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -492,7 +475,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
     }
   });
 
-  it("still writes the snapshot but skips PUT when the command has no Bearer token", async () => {
+  it("still writes the snapshot but skips PUT when there is no .stride_auth.md", async () => {
     const dir = mktemp();
     try {
       gitInit(dir);
@@ -520,7 +503,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
     // No env taskId and an id segment that is neither numeric nor an identifier
     // (abc) → taskIdFromCommand returns "" and there is no fallback, so the
     // guard still skips the PUT.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -546,7 +529,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
     // A concealed claim response leaves the env cache holding the PREVIOUS
     // task. The server accepts /api/tasks/W2185/complete by identifier, so the
     // upload must follow the URL rather than fall through to that stale id.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -568,7 +551,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
   it("PUTs to an identifier-form /complete URL when the env taskId is undefined (D309)", async () => {
     // A concealed claim with no prior task in the cache at all: the URL alone
     // now names the target, where it used to skip the upload.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -589,7 +572,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
   it("PUTs to the /complete URL id even when the env taskId is undefined (D127)", async () => {
     // Previously a missing env taskId meant no PUT. Now the numeric id is parsed
     // from the /complete URL, so the diff still uploads — targeting the URL id.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -616,7 +599,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
   it("targets the /complete URL id over a stale env taskId (D127)", async () => {
     // Regression guard for D126/D127: a stale env-cache TASK_ID must not misroute
     // the diff to the previous task — the authoritative id is in the /complete URL.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -642,7 +625,7 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
   });
 
   it("does not throw when the directory is not a git repo (empty snapshot)", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       stub = stubFetch(() => new Response("{}", { status: 200 }));
       const command = `curl "https://api.example.com/api/tasks/W999/complete" -H "Authorization: Bearer t"`;
@@ -662,8 +645,6 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
   });
 
   it("does not throw when the snapshot file cannot be written (cwd does not exist)", async () => {
-    // cwd points at a non-existent directory — captureChangedFiles returns [],
-    // then fs.writeFileSync raises ENOENT which the catch swallows.
     stub = stubFetch(() => new Response("{}", { status: 200 }));
     const fakeDir = path.join(os.tmpdir(), `stride-pi-doesnotexist-${Date.now()}`);
     await finalizeAfterDoing({
@@ -672,13 +653,12 @@ describe("finalizeAfterDoing (fetch mocked)", () => {
       taskId: "W1",
       baseRef: undefined,
     });
-    // PUT still fires because taskId + url + token are present even though
-    // the snapshot file was un-writable.
-    assert.equal(stub.calls.length, 1);
+    // No folder, so no credentials file either: nothing is sent.
+    assert.equal(stub.calls.length, 0);
   });
 
   it("swallows a PUT 404 without throwing", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -923,7 +903,7 @@ describe("finalizeAfterDoing records upload state", () => {
   });
 
   it("records task_id + http_code=200 after a successful PUT", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -947,7 +927,7 @@ describe("finalizeAfterDoing records upload state", () => {
   });
 
   it("records the non-2xx http_code when the PUT fails", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -974,7 +954,7 @@ describe("finalizeAfterDoing records upload state", () => {
     }
   });
 
-  it("writes no state file when the PUT is skipped (no token)", async () => {
+  it("writes no state file when the PUT is skipped (no credentials file)", async () => {
     const dir = mktemp();
     try {
       gitInit(dir);
@@ -1009,7 +989,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("skips re-upload when state shows a 2xx for the same task, leaving the snapshot untouched", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       recordDiffUploadState(dir, "W999", 200);
       const sentinel = JSON.stringify([{ path: "sentinel.txt", diff: "x" }]);
@@ -1030,7 +1010,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("re-uploads and records state when no prior state exists", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -1048,7 +1028,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("re-uploads when state shows a non-2xx for the same task", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -1067,7 +1047,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("re-uploads when state shows a 2xx for a DIFFERENT task", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -1088,7 +1068,7 @@ describe("selfHealChangedFilesUpload", () => {
   it("targets the /complete URL id over a stale env taskId (D127)", async () => {
     // The self-heal must resolve the target id the same way finalize does, or
     // the two disagree on which task the recorded state belongs to.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -1115,7 +1095,7 @@ describe("selfHealChangedFilesUpload", () => {
   it("targets an identifier-form /complete URL over a stale env taskId (D309)", async () => {
     // The self-heal resolves the target the same way finalize does, so an
     // identifier URL must win over the stale cache here too.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -1135,7 +1115,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("fails loud on a terminal non-2xx PUT: distinct UNRESOLVED message + unresolved=yes marker, without throwing (W1658)", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     const errors: string[] = [];
     const originalError = console.error;
     console.error = (...args: unknown[]) => {
@@ -1175,7 +1155,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("a subsequent 2xx PUT overwrites the state file and self-clears the unresolved mark (W1658)", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     const originalError = console.error;
     console.error = () => {};
     try {
@@ -1207,7 +1187,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("a legitimately-empty diff that PUTs 2xx takes the success path — no UNRESOLVED, no marker (W1658)", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     const errors: string[] = [];
     const originalError = console.error;
     console.error = (...args: unknown[]) => {
@@ -1236,7 +1216,7 @@ describe("selfHealChangedFilesUpload", () => {
     }
   });
 
-  it("does not re-upload or clobber the snapshot when the command has no credentials", async () => {
+  it("does not re-upload or clobber the snapshot when there is no .stride_auth.md", async () => {
     const dir = mktemp();
     try {
       const sentinel = JSON.stringify([{ path: "sentinel.txt", diff: "x" }]);
@@ -1264,7 +1244,7 @@ describe("selfHealChangedFilesUpload", () => {
   it("returns without a request when neither the URL nor taskId yields an id", async () => {
     // An identifier URL (W999) now resolves on its own (D309), so the no-id
     // case needs a segment that is neither numeric nor an identifier.
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       stub = stubFetch(() => new Response("{}", { status: 200 }));
       const noIdCommand = `curl "https://api.example.com/api/tasks/abc/complete" -H "Authorization: Bearer t"`;
@@ -1276,7 +1256,7 @@ describe("selfHealChangedFilesUpload", () => {
   });
 
   it("never throws when the PUT transport fails", async () => {
-    const dir = mktemp();
+    const dir = mkproject();
     try {
       gitInit(dir);
       fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
@@ -1871,6 +1851,7 @@ describe("finalizeAfterDoing — D142 cross-clone + push safeguards (fetch mocke
 
   it("two-clone cross-pull: the snapshot excludes the other clone's pulled file and records the trusted post-pull base", async () => {
     const { root, cloneA, branchPoint } = crossPullRepo();
+    writeAuthFile(cloneA);
     try {
       stub = stubFetch(() => new Response("{}", { status: 200 }));
       const command = `curl -X PATCH "https://api.example.com/api/tasks/W99/complete" -H "Authorization: Bearer tok"`;
@@ -1901,6 +1882,7 @@ describe("finalizeAfterDoing — D142 cross-clone + push safeguards (fetch mocke
       execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
       const work = path.join(root, "work");
       execFileSync("git", ["clone", "-q", origin, work]);
+      writeAuthFile(work);
       execFileSync("git", ["-C", work, "config", "user.email", "test@example.com"]);
       execFileSync("git", ["-C", work, "config", "user.name", "Test"]);
       execFileSync("git", ["-C", work, "config", "commit.gpgsign", "false"]);
@@ -2056,7 +2038,7 @@ describe("no-review gate in finalizeAfterDoing and the self-heal (W2998)", () =>
   const command = `curl -X PATCH "https://api.example.com/api/tasks/42/complete" -H "Authorization: Bearer tok"`;
 
   function repo(): { dir: string; base: string } {
-    const dir = mktemp();
+    const dir = mkproject();
     gitInit(dir);
     fs.writeFileSync(path.join(dir, "a.txt"), "1\n");
     const base = gitCommit(dir, "base");

@@ -23,7 +23,7 @@
 // import from the Pi runtime, so every path is testable.
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   COMPLETED,
@@ -41,14 +41,14 @@ import {
   liveReportingEnvOff,
   liveReportingFileOff,
   maybeHeartbeat,
-  readAuth,
   readCacheIds,
   readFirstLine,
   stampPath,
   stateDir,
-  writeAtomic,
   type HeartbeatDeps,
 } from "./heartbeat.ts";
+import { readTextFile, strideDirUsable, writeStateFile } from "./state-file.ts";
+import { readAuth } from "./stride-auth.ts";
 
 /** The signal's own stamp, separate from the heartbeat's. */
 export const SIGNAL_STAMP = ".session-signal-last";
@@ -102,15 +102,6 @@ function isSymlink(path: string): boolean {
 }
 
 /**
- * True unless .stride/ is a symlink. Every file the session signal writes
- * (key, stamp, 404 marker, completed marker, log) lives there, and none is
- * written through a link that could point outside the project.
- */
-export function strideDirSafe(root: string): boolean {
-  return !isSymlink(stateDir(root));
-}
-
-/**
  * Stores the hash of a session id in .stride/.session-key, for every path that
  * sends a signal (tool events and the section runner). Only in a project that has
  * .stride.md, never through a symlinked .stride/ or key file, and never a
@@ -122,12 +113,11 @@ export function writeSessionKey(root: string, id: unknown): void {
     const key = sessionKeyFor(id);
     if (key === null) return;
     const dir = stateDir(root);
-    if (!strideDirSafe(root)) return;
+    if (!strideDirUsable(root)) return;
     const file = join(dir, SESSION_KEY);
     if (isSymlink(file)) return;
     if (readFirstLine(file) === key) return;
-    mkdirSync(dir, { recursive: true });
-    writeAtomic(file, `${key}\n`);
+    writeStateFile(file, `${key}\n`);
   } catch {
     // never fatal
   }
@@ -192,7 +182,7 @@ export function handleSignalResponse(
     const seen = join(stateDir(root), SIGNAL_404);
     if (status >= 200 && status <= 299) {
       try {
-        unlinkSync(seen);
+        if (strideDirUsable(root)) unlinkSync(seen);
       } catch {
         // not there
       }
@@ -204,7 +194,7 @@ export function handleSignalResponse(
     if (status === 404) {
       // An older server has no signal route: say so once, not every minute.
       if (existsSync(seen)) return;
-      writeAtomic(seen, "1\n");
+      writeStateFile(seen, "1\n");
       heartbeatLog(root, `signal http=404 error=${err || "not_found"} (logged once)`, nowMs);
       return;
     }
@@ -280,9 +270,8 @@ export function recordCompletedClaim(root: string, data: Record<string, unknown>
           ? id
           : null;
     if (idText !== ids.tid) return;
-    if (!strideDirSafe(root)) return;
-    mkdirSync(stateDir(root), { recursive: true });
-    writeAtomic(join(stateDir(root), COMPLETED), `${ids.tid}:${ids.cid}\n`);
+    if (!strideDirUsable(root)) return;
+    writeStateFile(join(stateDir(root), COMPLETED), `${ids.tid}:${ids.cid}\n`);
   } catch {
     // never fatal
   }
@@ -290,7 +279,7 @@ export function recordCompletedClaim(root: string, data: Record<string, unknown>
 
 function readStamp(path: string): string | null {
   try {
-    return readFileSync(path, "utf8");
+    return readTextFile(path);
   } catch {
     return null;
   }
@@ -312,10 +301,10 @@ function dueStamps(deps: HeartbeatDeps, nowSec: number): { signal: boolean } | n
  * the auth file, the session key. Returns what the post needs, or null.
  */
 function gatherSignal(root: string): { auth: { url: string; token: string }; key: string } | null {
-  if (!strideDirSafe(root)) return null;
+  if (!strideDirUsable(root)) return null;
   let strideMd = "";
   try {
-    strideMd = readFileSync(join(root, STRIDE_MD), "utf8");
+    strideMd = readTextFile(join(root, STRIDE_MD));
   } catch {
     return null;
   }
@@ -328,12 +317,7 @@ function gatherSignal(root: string): { auth: { url: string; token: string }; key
 
 /** Stamps BEFORE sending; false (so nothing is sent) when it cannot. */
 function stampSignal(root: string, nowSec: number): boolean {
-  try {
-    mkdirSync(stateDir(root), { recursive: true });
-  } catch {
-    return false;
-  }
-  return writeAtomic(join(stateDir(root), SIGNAL_STAMP), `${nowSec}\n`);
+  return writeStateFile(join(stateDir(root), SIGNAL_STAMP), `${nowSec}\n`);
 }
 
 /**

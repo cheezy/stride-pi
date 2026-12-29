@@ -31,11 +31,11 @@ import {
   liveReportingFileOff,
   maybeHeartbeat,
   plainClaimId,
-  readAuth,
   readCacheIds,
   takeStopNotice,
   type HeartbeatDeps,
 } from "./heartbeat.ts";
+import { readAuth } from "./stride-auth.ts";
 
 const TOKEN = "stride_test_tok.ABC~+/=-";
 const NOW_SEC = 1_800_000_000;

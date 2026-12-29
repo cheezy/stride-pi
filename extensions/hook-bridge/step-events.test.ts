@@ -33,7 +33,7 @@ import {
   clampDuration,
   completeTarget,
   completionPayloadFile,
-  cutCodePoints,
+  cutAtWord,
   jqString,
   postStepClaim,
   postStepComplete,
@@ -291,8 +291,8 @@ describe("step-events units", () => {
       '"q\\"b\\\\n\\nt\\tc\\u0001d\\u007f/\u2028\u00e9"',
     );
     assert.equal(jqString("a\uD800b"), '"a\uFFFDb"');
-    assert.equal(cutCodePoints("\u00e9\u{1F600}".repeat(125), 200), "\u00e9\u{1F600}".repeat(100));
-    assert.equal(cutCodePoints("abc", 200), "abc");
+    assert.equal(cutAtWord("\u{1F600}".repeat(200), 200), "\u{1F600}".repeat(200));
+    assert.equal(cutAtWord("abc", 200), "abc");
   });
 
   it("takes a stamp once, and refuses a symlinked or malformed one", () => {
@@ -449,7 +449,7 @@ describe("step events through the wiring", () => {
     assert.ok(!/await agentStep(Pre|Post)|await fireAgentStep/.test(src), "dispatch posts are never awaited");
   });
 
-  it("stride-pi: no hook step is ever sent, and reason_code and reason are checked and cut to 200 code points", async () => {
+  it("stride-pi: no hook step is ever sent, and reason_code and reason are checked, a reason of one long word left out", async () => {
     const long = "\u00e9\u{1F600}".repeat(125);
     const many = Array.from({ length: 30 }, (_, i) => ({
       name: ["explorer", "planner", "implementation", "reviewer"][i % 4],
@@ -473,8 +473,7 @@ describe("step events through the wiring", () => {
         ],
       }),
       '{"step":"planner","state":"skipped"},' +
-        `{"step":"reviewer","state":"skipped","reason":"${"\u00e9\u{1F600}".repeat(100)}"},` +
-        `{"step":"explorer","state":"skipped","reason":"${"a".repeat(200)}"}`,
+        '{"step":"reviewer","state":"skipped"},{"step":"explorer","state":"skipped"}',
     );
     assert.equal(skippedEvents(null), "");
     assert.equal(skippedEvents({ workflow_steps: "x" }), "");

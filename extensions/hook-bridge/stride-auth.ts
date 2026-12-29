@@ -1,27 +1,20 @@
 /**
- * (W2151) Reader for `.stride_auth.md`, the TypeScript twin of
- * stride-hook.sh's resolve_stride_api_url / resolve_stride_api_token.
+ * (W2151, D605) The one reader of `.stride_auth.md`. Every request this
+ * extension makes takes its address and its token from here, together, and never
+ * from the text of a command or from the environment: a command can name any
+ * server, and the token would go there.
  *
- * The bash resolvers also lift credentials out of the intercepted curl
- * `$COMMAND` when the file yields nothing. That fallback has no analogue here:
- * `before_agent_start` fires before any tool call, so there is no command
- * string to read. File only.
- *
- * There is likewise no `STRIDE_API_URL` / `STRIDE_API_TOKEN` environment
- * fallback. The bash resolvers do not read those either, and adding an
- * environment path would widen the credential surface for no established need.
- * An unresolvable credential is a silent no-op, which is the safe direction.
- *
- * SECURITY CONTRACT. The token this module returns has exactly ONE permitted
- * destination: the value of an `Authorization: Bearer` header. It must never be
- * logged, written to disk, placed in an injected message, embedded in an Error,
- * or included in any diagnostic. This module therefore contains no logging of
- * any kind, and every failure is a return of empty strings rather than a throw
- * — a thrown exception is a string that travels.
+ * SECURITY CONTRACT. The token has exactly ONE permitted destination: the value
+ * of an `Authorization: Bearer` header. It must never be logged, written to
+ * disk, placed in an injected message or an Error, or included in any
+ * diagnostic. So this module logs nothing and never throws: whatever it cannot
+ * use is "no credentials", and the caller then sends nothing.
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+
+import { readTextFile } from "./state-file.ts";
 
 export const STRIDE_AUTH_FILE = ".stride_auth.md";
 
@@ -37,83 +30,61 @@ const API_URL_LABEL = "**API URL:**";
  * `**Local API Token:**` line, and the production token is the one the fleet
  * uses. `**API Token:**` does not occur inside `**Local API Token:**` — the
  * `**` must be immediately followed by `API` — so the literal selects
- * correctly regardless of which line comes first. Loosening this to
- * `/API Token:/` would silently select the local token instead.
+ * correctly regardless of which line comes first.
  */
 const API_TOKEN_LABEL = "**API Token:**";
 
-const URL_RE = /https?:\/\/[A-Za-z0-9._:/@-]+/;
-const BACKTICKED_RE = /`([^`]+)`/;
-
 /**
- * Loopback hosts, the only ones allowed to carry the token over plaintext http.
- * A developer pointing at a local Stride keeps working; a plaintext URL to
- * anywhere else does not, because that would put a bearer token on the wire.
+ * The whole written address, up to its closing backtick, or to a space or
+ * bracket when it has none. It is checked after, never cut at the first odd
+ * character: `https://evil.example@www.example.com` cut at the `@` would send
+ * the token to evil.example.
  */
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const URL_TEXT = /`(https?:\/\/[^`]*)|(https?:\/\/[^`<>)"\s]+)/;
+const URL_SHAPE = /^https?:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/;
+/** Plain http would show the token to the network, so only this computer. */
+const LOOPBACK_HTTP = /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/;
+/** No CR or LF can reach a header. */
+const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]+$/;
 
-/**
- * Re-parse the regex match with a real URL parser and return its origin, or ""
- * if it is not a destination this module will send a token to.
- *
- * This is a DELIBERATE divergence from the shell resolver in
- * stride-hook.sh, which does the regex match and stops. Two properties of the
- * bare match make it unsafe as a token destination:
- *
- *  - **Userinfo truncation.** The original charset excluded `@`, so
- *    `https://evil.example@www.stridelikeaboss.com` matched only
- *    `https://evil.example` and the token went to the attacker's host — a
- *    different host than any conformant URL parser would resolve. `@` is now IN
- *    the charset so the whole thing is captured, and userinfo is then rejected
- *    outright rather than silently reinterpreted.
- *  - **Cleartext.** `http://` to a non-loopback host puts a bearer token on the
- *    wire in the clear.
- *
- * Both require write access to the local, gitignored `.stride_auth.md`, which
- * is already a high-privilege position — this is hardening, not a live exploit.
- * The shell twin has the same two properties and has NOT been tightened here;
- * that is a separate change to a separate file.
- */
-function safeApiOrigin(raw: string): string {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return "";
+function usableUrl(url: string): boolean {
+  if (!URL_SHAPE.test(url)) return false;
+  return url.startsWith("https://") || LOOPBACK_HTTP.test(url);
+}
+
+/** The first match on a line carrying `label`, as the shell's `head -n 1`. */
+function firstOn(lines: string[], label: string, re: RegExp): string {
+  for (const line of lines) {
+    const m = line.includes(label) ? re.exec(line) : null;
+    if (m) return m[1] ?? m[2] ?? "";
   }
-  if (url.username !== "" || url.password !== "") return "";
-  if (url.protocol === "https:") return url.origin;
-  if (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname)) return url.origin;
   return "";
 }
 
 /**
- * Resolve the API base and token from `<cwd>/.stride_auth.md`. Returns empty
- * strings for anything it cannot resolve; the caller treats an empty value as
- * "no credentials" and makes no network call. Never throws.
+ * The address (without a trailing slash) and token from `<root>/.stride_auth.md`,
+ * or null unless both are there and usable. Never throws.
  */
-export function readStrideAuth(cwd: string): StrideAuth {
+export function readAuth(root: string): { url: string; token: string } | null {
   let text: string;
   try {
-    text = fs.readFileSync(path.join(cwd, STRIDE_AUTH_FILE), "utf8");
+    text = readTextFile(path.join(root, STRIDE_AUTH_FILE));
+  } catch {
+    return null;
+  }
+  const lines = text.split("\n");
+  const url = firstOn(lines, API_URL_LABEL, URL_TEXT).replace(/\/$/, "");
+  const token = firstOn(lines, API_TOKEN_LABEL, /`([^`]+)`/);
+  return usableUrl(url) && TOKEN_SHAPE.test(token) ? { url, token } : null;
+}
+
+/** The same pair with the address cut to its origin; both "" when there is none. */
+export function readStrideAuth(cwd: string): StrideAuth {
+  const auth = readAuth(cwd);
+  if (!auth) return { apiBase: "", token: "" };
+  try {
+    return { apiBase: new URL(auth.url).origin, token: auth.token };
   } catch {
     return { apiBase: "", token: "" };
   }
-  let apiBase = "";
-  let token = "";
-  for (const line of text.split("\n")) {
-    // First match wins on each, mirroring the shell's `head -n 1`.
-    if (!apiBase && line.includes(API_URL_LABEL)) {
-      const matched = URL_RE.exec(line)?.[0] ?? "";
-      // A rejected URL yields "", which the caller reads as "no credentials"
-      // and makes no request — the existing silent no-op, which is the safe
-      // direction.
-      apiBase = matched ? safeApiOrigin(matched) : "";
-    }
-    if (!token && line.includes(API_TOKEN_LABEL)) {
-      token = BACKTICKED_RE.exec(line)?.[1] ?? "";
-    }
-    if (apiBase && token) break;
-  }
-  return { apiBase, token };
 }

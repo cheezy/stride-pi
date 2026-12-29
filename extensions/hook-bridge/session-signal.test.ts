@@ -35,10 +35,10 @@ import {
   SUBAGENT_ENV,
   noteSessionKey,
   sessionKeyFor,
-  strideDirSafe,
   writeSessionKey,
   type SignalActivity,
 } from "./session-signal.ts";
+import { strideDirUsable } from "./state-file.ts";
 import { provenCompletionData } from "./loop-state.ts";
 
 const TOKEN = "stride_test_tok.ABC~+/=-";
@@ -517,7 +517,7 @@ describe("a symlinked .stride/", () => {
       writeFileSync(join(elsewhere, SESSION_KEY), `${KEY}\n`);
       rmSync(join(root, ".stride"), { recursive: true, force: true });
       symlinkSync(elsewhere, join(root, ".stride"));
-      assert.equal(strideDirSafe(root), false);
+      assert.equal(strideDirUsable(root), false);
       assert.equal(await report(), false);
       assert.equal(calls.length, 0);
       writeCache({ TASK_ID: "42", TASK_CLAIM_ID: "777" });

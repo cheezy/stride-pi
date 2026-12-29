@@ -18,6 +18,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { blocksStateFile, readTextFile, removeStateFile, strideDirUsable, writeStateFile } from "./state-file.ts";
+
 /**
  * Fleet-contract path, relative to the project root. In sync with
  * stride-hook.sh's LOOP_STATE_FILE and stride-stop-gate.sh.
@@ -146,44 +148,24 @@ export function canonicalBelongsToCompletion(
  * never fail because the loop state could not be recorded.
  */
 export function writeLoopState(cwd: string, record: LoopStateRecord): boolean {
-  const dir = path.join(cwd, ".stride");
   const dest = path.join(cwd, LOOP_STATE_FILE);
-  let tmp = "";
-  try {
-    // A rename onto a fifo/socket/directory would "succeed" and put the record
-    // where no reader looks. Refuse a non-regular destination, as the shell
-    // does; statSync follows symlinks exactly like `[ -f ]`.
-    if (fs.existsSync(dest) && !fs.statSync(dest).isFile()) {
-      warn("stride-pi: loop-state path is not a regular file; not recording\n");
-      return false;
-    }
-    fs.mkdirSync(dir, { recursive: true });
-    tmp = path.join(
-      dir,
-      `loop-state.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
-    );
-    // Key order and the trailing newline match the shell writer's jq object
-    // literal and its `printf '%s\n'`. needs_review is written as the boolean
-    // it already is — never String()'d.
-    const json =
-      JSON.stringify({
-        identifier: record.identifier,
-        needs_review: record.needs_review,
-        completed_at: record.completed_at,
-        session_id: record.session_id,
-      }) + "\n";
-    fs.writeFileSync(tmp, json, { encoding: "utf-8", mode: 0o600 });
-    fs.renameSync(tmp, dest);
-    return true;
-  } catch {
-    try {
-      if (tmp) fs.rmSync(tmp, { force: true });
-    } catch {
-      /* best effort */
-    }
-    warn("stride-pi: could not record the loop state; continuing\n");
+  if (strideDirUsable(cwd) && blocksStateFile(dest)) {
+    warn("stride-pi: loop-state path is not a regular file; not recording\n");
     return false;
   }
+  // Key order and the trailing newline match the shell writer's jq object
+  // literal and its `printf '%s\n'`. needs_review is written as the boolean
+  // it already is — never String()'d.
+  const json =
+    JSON.stringify({
+      identifier: record.identifier,
+      needs_review: record.needs_review,
+      completed_at: record.completed_at,
+      session_id: record.session_id,
+    }) + "\n";
+  if (writeStateFile(dest, json)) return true;
+  warn("stride-pi: could not record the loop state; continuing\n");
+  return false;
 }
 
 /**
@@ -194,13 +176,9 @@ export function writeLoopState(cwd: string, record: LoopStateRecord): boolean {
  */
 export function clearLoopState(cwd: string): void {
   const dest = path.join(cwd, LOOP_STATE_FILE);
+  removeStateFile(cwd, LOOP_STATE_FILE);
   try {
-    fs.rmSync(dest, { force: true });
-  } catch {
-    /* fall through to the survivor check */
-  }
-  try {
-    if (fs.existsSync(dest)) {
+    if (strideDirUsable(cwd) && fs.existsSync(dest)) {
       warn(
         `stride-pi: could not clear the loop state at ${dest}; a stale completion record remains\n`,
       );
@@ -220,9 +198,10 @@ export function clearLoopState(cwd: string): void {
  * insists on one: a stringified "false" is malformed, not falsy.
  */
 export function readLoopState(cwd: string): LoopStateRecord | null {
+  if (!strideDirUsable(cwd)) return null;
   let text: string;
   try {
-    text = fs.readFileSync(path.join(cwd, LOOP_STATE_FILE), "utf8");
+    text = readTextFile(path.join(cwd, LOOP_STATE_FILE));
   } catch {
     return null;
   }

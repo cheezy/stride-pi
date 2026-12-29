@@ -23,6 +23,24 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.34.0] - 2026-12-28
+
+### Security (D605, a port of stride D600)
+
+- **The address and token come from `.stride_auth.md` only, together.** The changed-files upload and the after_goal check took both from the text of the agent's own command, so a command naming another server would have had the token sent there. They now read the file, like the other requests. If either value is missing, or holds a character that does not belong in it, nothing is sent. An address such as `https://other.example@your-server` is refused instead of being cut to `https://other.example`.
+- **Plain `http` works only for `localhost` and `127.0.0.1`.** `[::1]` is no longer accepted.
+- **`.stride_auth.md` is never in the uploaded diff**, in any folder and any letter case, whether or not git tracks it. A file it links to is left out as well, even after the task deleted it, and so is `.stride-env-cache`. For a copy, or a file reached in some other way, the value on a line with `API Token:` and the current token itself are replaced by `[REDACTED]`. An untracked link to a folder no longer brings in a file named `null` from that folder.
+- **A named pipe no longer stops Pi.** One planted in the place of a file the extension reads, or behind a link in the project, counts as no file.
+- **No write follows a link.** The state files in `.stride/` and in the project folder are written to a new temporary file and renamed into place, and `heartbeat.log` is appended to only while it is a regular file. Before each bash command the bridge removes the links in `.stride/`, since the skills' own commands write there with `>` and `tee`.
+- **A `.stride` that is a link is not used.** Nothing is read, written or deleted through it, no heartbeat or step report is sent, and a claim says so on standard error. The changed-files upload and your `.stride.md` commands still run.
+- **A shortened skip reason ends at a whole word.** A reason over 200 characters could end in the middle of a secret, and the server does not recognise half of one. It now ends at its last whole word within the limit, and is left out when none fits.
+- **Redirects are not followed** by the upload, the after_goal check or the loop continuation, and the first two now have a time limit (30 and 10 seconds).
+- `stride-wait.sh` follows the same address and token rules, and `stride-continuous.sh` replaces a mode file that is a link.
+
+### Changed
+
+- **A project without a complete `.stride_auth.md` uploads no diff.** Before, the bridge could take the credentials from a completion command that spelled them out.
+
 ## [1.33.1] - 2026-12-24
 
 ### Fixed

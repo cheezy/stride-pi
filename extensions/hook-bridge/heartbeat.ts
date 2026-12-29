@@ -25,20 +25,18 @@
 // run under plain `node --test`.
 
 import {
-  appendFileSync,
   existsSync,
-  mkdirSync,
-  readFileSync,
+  lstatSync,
   renameSync,
-  statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 
 import { extractPhaseHookEnvFromResult } from "./after-goal-detector.ts";
 import { parseEnvCacheText } from "./env-cache.ts";
 import { peelPayloadRoot } from "./loop-state.ts";
+import { appendStateFile, readTextFile, strideDirUsable, writeStateFile } from "./state-file.ts";
+import { readAuth } from "./stride-auth.ts";
 
 /** Seconds between posts. A stamp exactly this old is NOT due. */
 export const HEARTBEAT_INTERVAL_S = 60;
@@ -64,7 +62,6 @@ export const LOG_ROTATE_BYTES = 65_536;
 
 export const ENV_CACHE = ".stride-env-cache";
 export const STRIDE_MD = ".stride.md";
-const AUTH_FILE = ".stride_auth.md";
 const STATE_DIR = ".stride";
 const STAMP = "heartbeat-last";
 const STOPPED = ".heartbeat-stopped";
@@ -154,7 +151,7 @@ export function isDue(stampText: string | null, nowSec: number): boolean {
  */
 export function readCacheIds(root: string): CacheIds | null {
   try {
-    const rec = parseEnvCacheText(readFileSync(join(root, ENV_CACHE), "utf8"));
+    const rec = parseEnvCacheText(readTextFile(join(root, ENV_CACHE)));
     return {
       tid: rec.TASK_ID ?? "",
       cid: rec.TASK_CLAIM_ID ?? "",
@@ -168,51 +165,6 @@ export function readCacheIds(root: string): CacheIds | null {
 /** The ids are usable: digits only, at most 18 of each. */
 export function idsValid(tid: string, cid: string): boolean {
   return /^[0-9]{1,18}$/.test(tid) && /^[0-9]{1,18}$/.test(cid);
-}
-
-const URL_SHAPE = /^https?:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/;
-const LOOPBACK_HTTP = /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/;
-const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]+$/;
-
-/**
- * The API URL and token from .stride_auth.md and nothing else. This is
- * deliberately not stride-auth.ts's readStrideAuth: that one also admits
- * http to [::1] and does not check the token's characters, and the heartbeat
- * contract (section 4) allows neither. The URL must be
- * https, or plain http to localhost or 127.0.0.1 exactly; the token must match
- * stride's charset, so a CR or LF can never reach a header. Null otherwise.
- */
-export function readAuth(root: string): { url: string; token: string } | null {
-  let text: string;
-  try {
-    text = readFileSync(join(root, AUTH_FILE), "utf8");
-  } catch {
-    return null;
-  }
-  const lines = text.split("\n");
-  let url = "";
-  for (const line of lines) {
-    if (!line.includes("**API URL:**")) continue;
-    const m = line.match(/https?:\/\/[A-Za-z0-9._:/-]+/);
-    if (m) {
-      url = m[0];
-      break;
-    }
-  }
-  url = url.replace(/\/$/, "");
-  if (!URL_SHAPE.test(url)) return null;
-  if (!url.startsWith("https://") && !LOOPBACK_HTTP.test(url)) return null;
-  let token = "";
-  for (const line of lines) {
-    if (!line.includes("**API Token:**")) continue;
-    const m = line.match(/`([^`]+)`/);
-    if (m) {
-      token = m[1];
-      break;
-    }
-  }
-  if (!TOKEN_SHAPE.test(token)) return null;
-  return { url, token };
 }
 
 /**
@@ -239,23 +191,6 @@ export function buildBody(
   return `${body}}`;
 }
 
-/** Write through a temp file and a rename. False (and no temp left) on failure. */
-export function writeAtomic(path: string, text: string): boolean {
-  const tmp = `${path}.tmp.${tmpSuffix()}`;
-  try {
-    writeFileSync(tmp, text);
-    renameSync(tmp, path);
-    return true;
-  } catch {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // no temp file to remove
-    }
-    return false;
-  }
-}
-
 /**
  * One line to .stride/heartbeat.log, rotated once past LOG_ROTATE_BYTES. The
  * fields are fixed: task id, HTTP status, the client's exit code and a server
@@ -263,16 +198,15 @@ export function writeAtomic(path: string, text: string): boolean {
  */
 export function heartbeatLog(root: string, fields: string, nowMs: number): void {
   try {
-    const dir = stateDir(root);
-    mkdirSync(dir, { recursive: true });
-    const log = join(dir, LOG);
+    if (!strideDirUsable(root)) return;
+    const log = join(stateDir(root), LOG);
     try {
-      if (statSync(log).size > LOG_ROTATE_BYTES) renameSync(log, `${log}.1`);
+      if (lstatSync(log).size > LOG_ROTATE_BYTES) renameSync(log, `${log}.1`);
     } catch {
       // no log yet
     }
     const stamp = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, "Z");
-    appendFileSync(log, `${stamp} ${fields}\n`);
+    appendStateFile(log, `${stamp} ${fields}\n`);
   } catch {
     // never fatal
   }
@@ -280,7 +214,7 @@ export function heartbeatLog(root: string, fields: string, nowMs: number): void 
 
 export function readFirstLine(path: string): string | null {
   try {
-    return (readFileSync(path, "utf8").split("\n")[0] ?? "").replace(/\r$/, "");
+    return (readTextFile(path).split("\n")[0] ?? "").replace(/\r$/, "");
   } catch {
     return null;
   }
@@ -322,7 +256,7 @@ export function handleResponse(
     const who = label ? `${tid} step=${label}` : tid;
     if (status >= 200 && status <= 299) {
       on2xx(root, who, status, text, nowMs);
-      if (label) writeAtomic(stampPath(root), `${Math.floor(nowMs / 1000)}\n`);
+      if (label) writeStateFile(stampPath(root), `${Math.floor(nowMs / 1000)}\n`);
       return;
     }
     if (status === 404) return on404(root, who, err, nowMs);
@@ -340,7 +274,7 @@ export function handleResponse(
 
 function on2xx(root: string, tid: string, status: number, text: string, nowMs: number): void {
   try {
-    unlinkSync(join(stateDir(root), SEEN_404));
+    if (strideDirUsable(root)) unlinkSync(join(stateDir(root), SEEN_404));
   } catch {
     // not there
   }
@@ -352,15 +286,9 @@ function on2xx(root: string, tid: string, status: number, text: string, nowMs: n
 
 // An older server has no activity route: say so once, not every minute.
 function on404(root: string, tid: string, err: string, nowMs: number): void {
-  const dir = stateDir(root);
-  const seen = join(dir, SEEN_404);
+  const seen = join(stateDir(root), SEEN_404);
   if (existsSync(seen)) return;
-  try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(seen, "");
-  } catch {
-    // best effort
-  }
+  writeStateFile(seen, "");
   heartbeatLog(root, `task=${tid} http=404 error=${err || "not_found"} (logged once)`, nowMs);
 }
 
@@ -376,21 +304,12 @@ function on409(
   noNotice = false,
 ): void {
   const dir = stateDir(root);
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-    // best effort
-  }
   // (W3286) noNotice: a before_review outcome after the completion, where the
   // claim is gone as expected and the agent has nothing to stop.
   if (!noNotice && NOTIFY_CODES.includes(err)) {
-    writeAtomic(join(dir, NOTICE), `${tid}:${cid} ${err}\n`);
+    writeStateFile(join(dir, NOTICE), `${tid}:${cid} ${err}\n`);
   }
-  try {
-    writeFileSync(join(dir, STOPPED), `${tid}:${cid}\n`);
-  } catch {
-    // best effort
-  }
+  writeStateFile(join(dir, STOPPED), `${tid}:${cid}\n`);
   heartbeatLog(root, `task=${who} http=409 error=${err || "conflict"} stopped`, nowMs);
 }
 
@@ -486,9 +405,10 @@ function dueNow(deps: HeartbeatDeps, nowSec: number): boolean {
   if (!existsSync(join(root, STRIDE_MD))) return false;
   if (!existsSync(join(root, ENV_CACHE))) return false;
   if (liveReportingEnvOff(deps.env)) return false;
+  if (!strideDirUsable(root)) return false;
   let stampText: string | null = null;
   try {
-    stampText = readFileSync(stampPath(root), "utf8");
+    stampText = readTextFile(stampPath(root));
   } catch {
     stampText = null;
   }
@@ -509,7 +429,7 @@ function gatherHeartbeat(
   if (!ids || !isClaimed(root, ids)) return null;
   let strideMd = "";
   try {
-    strideMd = readFileSync(join(root, STRIDE_MD), "utf8");
+    strideMd = readTextFile(join(root, STRIDE_MD));
   } catch {
     return null;
   }
@@ -540,12 +460,7 @@ export function isClaimed(root: string, ids: CacheIds | null, review = false): b
  * an unwritable .stride/ must not turn into a post on every tool call.
  */
 function stampNow(root: string, nowSec: number): boolean {
-  try {
-    mkdirSync(stateDir(root), { recursive: true });
-  } catch {
-    return false;
-  }
-  return writeAtomic(stampPath(root), `${nowSec}\n`);
+  return writeStateFile(stampPath(root), `${nowSec}\n`);
 }
 
 /**
@@ -558,6 +473,7 @@ function stampNow(root: string, nowSec: number): boolean {
  */
 export function takeStopNotice(root: string): string | null {
   try {
+    if (!strideDirUsable(root)) return null;
     const notice = join(stateDir(root), NOTICE);
     if (!existsSync(notice)) return null;
     const taken = join(stateDir(root), `.heartbeat-notice-taken.${tmpSuffix()}`);
@@ -568,7 +484,7 @@ export function takeStopNotice(root: string): string | null {
     }
     let line = "";
     try {
-      line = (readFileSync(taken, "utf8").split("\n")[0] ?? "").replace(/\r$/, "");
+      line = (readTextFile(taken).split("\n")[0] ?? "").replace(/\r$/, "");
     } catch {
       line = "";
     }

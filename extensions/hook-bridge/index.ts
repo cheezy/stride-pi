@@ -67,8 +67,6 @@ import {
   readFinalizerEnv,
   captureClaimDirtyBaseline,
   writeClaimDirtyBaseline,
-  extractApiBase,
-  extractToken,
   CHANGED_FILES_SNAPSHOT_FILE,
   DIFF_UPLOAD_STATE_FILE,
   CLAIM_DIRTY_BASELINE_FILE,
@@ -104,6 +102,8 @@ import {
   type SignalActivity,
 } from "./session-signal.js";
 import { readInstalledVersion } from "./check-plugin-current.js";
+import { clearStateLinks, readTextFile, strideDirIsLink, writeStateFile } from "./state-file.js";
+import { readStrideAuth } from "./stride-auth.js";
 import { CLAIM_WARNING, readClaimOutput } from "./claim-reply.js";
 import {
   agentStepPost,
@@ -200,6 +200,9 @@ export default function (pi: ExtensionAPI): void {
   // (W3266) It first stores the SHA-256 of this Pi session's id for the
   // session signal — from the runtime's session manager, never the tool input.
   pi.on("tool_call", (event, ctx) => {
+    // (D605) The skills' own commands write in .stride/ with > and tee, which
+    // follow a link, so the links there go before a command runs.
+    if (isToolCallEventType("bash", event)) clearStateLinks(ctx.cwd, ".stride-env-cache");
     try {
       noteSessionKey(ctx.cwd, () => ctx.sessionManager.getSessionId(), process.env);
     } catch {
@@ -279,6 +282,11 @@ export default function (pi: ExtensionAPI): void {
     let warnNoClaimId = false;
 
     if (hook === "before_doing") {
+      if (strideDirIsLink(ctx.cwd)) {
+        process.stderr.write(
+          "stride-pi: .stride is a link, so it is not used: no heartbeat, step report or task file. Make it a real folder.\n",
+        );
+      }
       // (D142) Persist task IDENTITY only and strip any inherited
       // TASK_BASE_REF / TASK_BASE_REF_TRUSTED. The base is (re)captured and
       // (re)persisted AFTER runHook returns (finalizeBeforeDoing below), once
@@ -486,12 +494,11 @@ export default function (pi: ExtensionAPI): void {
       // D119: when the fast path (file/output) detects no after_goal — the
       // truncated-output case — ask the server directly. Keyed off the just-
       // completed task id (from the env cache written at claim time), with
-      // apiBase/token lifted from the /complete|/mark_reviewed curl itself.
+      // the address and token of .stride_auth.md.
       // Returns null when we cannot form the request, so the runner no-ops.
       freshAfterGoalStatus: async () => {
         const { taskId } = readFinalizerEnv(ctx.cwd);
-        const apiBase = extractApiBase(command);
-        const token = extractToken(command);
+        const { apiBase, token } = readStrideAuth(ctx.cwd);
         if (!taskId || !apiBase || !token) return null;
         return getAfterGoalStatus({ fetch, apiBase, token, taskId });
       },
@@ -584,7 +591,7 @@ async function runHook(
 
   let content: string;
   try {
-    content = fs.readFileSync(stridePath, "utf-8");
+    content = readTextFile(stridePath);
   } catch {
     return null;
   }
@@ -629,7 +636,7 @@ function loadEnvCache(cwd: string): TaskEnv {
 
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf-8");
+    text = readTextFile(file);
   } catch {
     return {};
   }
@@ -653,14 +660,8 @@ function writeEnvCache(cwd: string, env: TaskEnv): void {
     lines.push(`${key}='${escaped}'`);
   }
   if (lines.length === 0) return;
-  try {
-    fs.writeFileSync(envCachePath(cwd), `${lines.join("\n")}\n`, {
-      encoding: "utf-8",
-      mode: 0o600,
-    });
-  } catch {
-    // best effort — env cache is an optimization, not a correctness requirement
-  }
+  // Best effort — the env cache is an optimization, not a correctness requirement.
+  writeStateFile(envCachePath(cwd), `${lines.join("\n")}\n`);
 }
 
 function deleteEnvCache(cwd: string): void {

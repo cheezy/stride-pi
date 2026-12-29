@@ -5,7 +5,7 @@ This document describes what the **stride-pi** hook-bridge extension sends over 
 ## Trust boundary
 
 - **What runs on your machine:** the extensions (TypeScript, loaded by Pi), and the shell commands **you** write in your project's `.stride.md`, which the hook-bridge runs around Stride API calls.
-- **Where your secret lives:** `.stride_auth.md`, a project-local file you create and never commit. The heartbeat reads its `API URL` and `API Token` lines and never logs the token.
+- **Where your secret lives:** `.stride_auth.md`, a project-local file you create and never commit. The extension reads its `API URL` and `API Token` lines and never logs the token.
 - **Where requests go:** only to the API URL in `.stride_auth.md`.
 
 ## The claim heartbeat
@@ -37,7 +37,7 @@ While no task is claimed, the hook-bridge posts at most once a minute, on the sa
 
 While a task is claimed, the hook-bridge also reports the workflow step: claim finished after a claim, complete started and the skipped steps just before the completion request, explorer or reviewer started and finished around a `dispatch_agent` call, and the outcome of `## after_doing` and `## before_review`.
 
-- **Request:** the heartbeat's route, headers and claim id, `POST /api/tasks/<id>/activity`, with the body `{"claim_id":<n>,"events":[...],"client":{"plugin":"stride-pi","version":"<v>"}}` and no `agent_name`. Each event is `{"step":"<step>","state":"<started|finished|skipped>"}` with, when present, `duration_ms` (an integer in 0..2147483647), `reason_code` (only one of `decision_matrix_skip`, `ran_inline`, `hook_body_empty`, `subsumed_by_task_spec`, `folded_into_prior_step`, `matrix_deviation`) and `reason` (cut to 200 code points). No hook step is ever sent as `skipped`.
+- **Request:** the heartbeat's route, headers and claim id, `POST /api/tasks/<id>/activity`, with the body `{"claim_id":<n>,"events":[...],"client":{"plugin":"stride-pi","version":"<v>"}}` and no `agent_name`. Each event is `{"step":"<step>","state":"<started|finished|skipped>"}` with, when present, `duration_ms` (an integer in 0..2147483647), `reason_code` (only one of `decision_matrix_skip`, `ran_inline`, `hook_body_empty`, `subsumed_by_task_spec`, `folded_into_prior_step`, `matrix_deviation`) and `reason` (at most 200 code points: a longer one ends at its last whole word within them and is left out when none fits, since half a secret would pass the server's redaction). No hook step is ever sent as `skipped`.
 - **Hook outcomes:** `{"step":"after_doing|before_review","state":"started|finished|failed","attempt":<n>}` with `duration_ms` once it has ended; a `failed` one adds `reason_code: "timed_out"` when the hook's time budget ran out, and `failed_command`. **`failed_command` is the failing command line from your `.stride.md`, sent as written (before any variable expansion), cut to 200 code points at a word boundary; the server redacts it.** A command line can hold a secret, so keep secrets out of `.stride.md`. Over 200 code points, a last word the cut would split is dropped whole.
 - **What the dispatch hook reads:** from a `dispatch_agent` call, only the `agent` argument, which must match `^[A-Za-z0-9:_.-]{1,64}$`, and Pi's `toolCallId`, which must match `^[A-Za-z0-9_-]{1,64}$`; a value that fails is treated as absent. **The prompt is never read, stored or sent**: it can carry task text or a token. The tool call id only names local files and is never sent. The tool's output is never read.
 - **What the completion hook reads:** the completion curl's `-d @<file>` payload, only when it is a plain file (not a symlink) of at most 1 MiB, and of it only `workflow_steps` entries' `name`, `dispatched`, `reason_code` and `reason`.
@@ -48,4 +48,22 @@ While a task is claimed, the hook-bridge also reports the workflow step: claim f
 
 ## Other network calls
 
-The claim's attachment download, the changed-files upload, the after_goal status check and the advisory loop continuation also call the Stride API in-process with `fetch`, at the `.stride_auth.md` API URL or the URL in the agent's own Stride curl command; the README describes each. The update check fetches this repository's `package.json` from `raw.githubusercontent.com` with no credentials and no project data. The continuous-mode wait script (`skills/stride-workflow/stride-wait.sh`) calls the same API URL with curl and passes the token on curl's stdin.
+The claim's attachment download, the changed-files upload, the after_goal status check and the advisory loop continuation also call the Stride API in-process with `fetch`, at the `.stride_auth.md` API URL; the README describes each. The update check fetches this repository's `package.json` from `raw.githubusercontent.com` with no credentials and no project data. The continuous-mode wait script (`skills/stride-workflow/stride-wait.sh`) calls the same API URL with curl and passes the token on curl's stdin.
+
+## Rules for every request with the token
+
+- **The address and the token come from `.stride_auth.md` together.** If either is missing, or holds a character that does not belong in it, nothing is sent. Neither is taken from the text of a command or from an environment variable.
+- **The address must be `https`.** Plain `http` is accepted only for `localhost` and `127.0.0.1`, spelled exactly so.
+- **Redirects are not followed**, and every request has a time limit.
+- **A file named `.stride_auth.md` is never in the uploaded diff**, in any folder and any letter case, whether or not git tracks it. A file it links to is left out as well, and so is `.stride-env-cache` in the project folder. A copy under another name is an ordinary file, but its token is hidden: in every diff the value on a line with `API Token:`, and the current token wherever it stands, become `[REDACTED]`.
+- The `curl` commands the skills give the agent do hold the token in their arguments, which other programs on the computer can read.
+
+## Project folders made by someone else
+
+The extension runs in every project you open, so the files in a project folder are not trusted.
+
+- **No write follows a link.** The state files (in `.stride/`, plus `.stride-env-cache`, `.stride-changed-files.json`, `.stride-diff-upload-state` and `.stride-claim-dirty.json`) are written to a new temporary file and renamed into place, or created only where nothing exists. A link in the place of one is replaced, or taken as an existing marker, and what it points at is left alone. `heartbeat.log` and the skip list are appended to only while they are regular files.
+- **The agent's own commands** write a few files in `.stride/` with a plain `>` or `tee`, as the skills say. Before every bash command the bridge removes the links in `.stride/` and those one folder down. A download into `.stride/attachments/` through a link is refused instead.
+- **A `.stride` that is a link is not used.** Nothing is read, written or deleted through it, no heartbeat, session signal or step report is sent, and a claim says so on standard error. The changed-files upload and your `.stride.md` commands still run.
+- **`.stride-env-cache` is data.** Only the names the extension itself writes are taken from it, and none of it is run. A base commit that `git` could read as an option is not used.
+- **Your `.stride.md` is still yours to read first.** Its commands run when you claim and complete tasks, so review it in a project you did not write.

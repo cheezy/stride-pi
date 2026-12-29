@@ -23,6 +23,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { taskIdFromCommand } from "./curl-matcher.ts";
+import { appendStateFile, readTextFile, writeStateFile } from "./state-file.ts";
+import { STRIDE_AUTH_FILE, readStrideAuth } from "./stride-auth.ts";
 
 export const TRUNC_MARKER = "[diff truncated at 500 lines]";
 export const BIN_PLACEHOLDER = "[binary file — no diff captured]";
@@ -90,6 +92,8 @@ function hasGit(): boolean {
  * dropped from the snapshot.
  */
 function hashWorkingTreeFile(file: string, cwd: string): string | undefined {
+  // git follows a link, and would wait forever on one to a named pipe.
+  if (!statOf(file, cwd)?.isFile()) return undefined;
   const res = runGit(["hash-object", "--", file], cwd);
   if (!res.ok) return undefined;
   const hash = res.stdout.trim();
@@ -97,6 +101,8 @@ function hashWorkingTreeFile(file: string, cwd: string): string | undefined {
 }
 
 function resolveBase(baseRef: string, cwd: string): string | null {
+  // This check also keeps out a base such as --output=<file>, which git diff
+  // would take as an option.
   if (baseRef) {
     if (runGit(["rev-parse", "--verify", baseRef], cwd).ok) return baseRef;
   }
@@ -185,6 +191,76 @@ export function resolveSnapshotBase(
   return branchPoint;
 }
 
+/**
+ * (D605) The credentials file, in any folder and any letter case, since macOS
+ * and Windows open it whatever its case. git quotes a path with special
+ * characters, so a closing quote may follow the name.
+ */
+const AUTH_PATH = /(^"?|\/)\.stride_auth\.md"?$/i;
+
+/** The same file as a git pathspec, for the per-file diffs. */
+const NO_AUTH_PATHSPEC = `:(exclude,top,icase,glob)**/${STRIDE_AUTH_FILE}`;
+
+function statOf(file: string, cwd: string): fs.Stats | null {
+  try {
+    return fs.statSync(path.resolve(cwd, file));
+  } catch {
+    return null;
+  }
+}
+
+const comparable = (file: string): string => file.normalize("NFC").toLowerCase();
+
+/** The project paths a link leads through, whether or not they still exist. */
+function linkTargets(link: string, root: string): string[] {
+  const targets: string[] = [];
+  let at = path.resolve(root, link);
+  try {
+    for (let i = 0; i < 40 && fs.lstatSync(at).isSymbolicLink(); i++) {
+      at = path.resolve(fs.realpathSync(path.dirname(at)), fs.readlinkSync(at));
+      const inProject = path.relative(root, at).split(path.sep).join("/");
+      if (inProject && !inProject.startsWith("../")) targets.push(inProject);
+    }
+  } catch {
+    // the end of the chain does not exist
+  }
+  return targets;
+}
+
+/**
+ * Every credentials file, by its identity and, for a linked one, by the path
+ * the link leads to: what is written there lands in the file it points at, so
+ * that one is left out too, even after the task deleted it.
+ */
+function authFiles(cwd: string): { ids: Set<string>; targets: string[] } {
+  const listed = runGitAllowFail(["ls-files", "-z", "--cached", "--others"], cwd).split("\0");
+  const ids = new Set<string>();
+  const targets: string[] = [];
+  let root = cwd;
+  try {
+    root = fs.realpathSync(cwd);
+  } catch {
+    // no such folder: nothing is listed either
+  }
+  for (const file of [STRIDE_AUTH_FILE, ...listed.filter((f) => AUTH_PATH.test(f))]) {
+    const st = statOf(file, cwd);
+    if (st) ids.add(`${st.dev}:${st.ino}`);
+    targets.push(...linkTargets(file, root));
+  }
+  return { ids, targets };
+}
+
+/**
+ * A diff without the token, for a credentials file that is not found by its
+ * name or link: a moved, copied or deleted one. The value on a line with the
+ * file's token label goes, and the current token goes wherever it stands. This
+ * runs before the line limit is applied.
+ */
+function withoutToken(diff: string, token: string): string {
+  const text = diff.replace(/(API Token:).*/gi, "$1 [REDACTED]");
+  return token.length < 8 ? text : text.replaceAll(token, "[REDACTED]");
+}
+
 function truncateDiff(diff: string): string {
   if (!diff) return diff;
   const lines = diff.split("\n");
@@ -239,7 +315,14 @@ export function captureChangedFiles(baseRef: string, cwd: string): ChangedFile[]
     DIFF_UPLOAD_STATE_FILE,
     CHANGED_FILES_SNAPSHOT_FILE,
     CLAIM_DIRTY_BASELINE_FILE,
+    ENV_CACHE_FILE,
   ]);
+  const auth = authFiles(cwd);
+  const authTargets = new Set(auth.targets.map(comparable));
+  const withoutAuth = [
+    NO_AUTH_PATHSPEC,
+    ...auth.targets.map((target) => `:(exclude,top,icase,literal)${target}`),
+  ];
 
   const seen = new Set<string>();
   const allFiles: string[] = [];
@@ -251,6 +334,9 @@ export function captureChangedFiles(baseRef: string, cwd: string): ChangedFile[]
     // repo-root-relative, so the leading ".stride/" anchors to the root
     // runtime dir only (mirrors stride-hook.sh's `$0 !~ /^\.stride\//`).
     if (f.startsWith(".stride/")) continue;
+    if (AUTH_PATH.test(f) || authTargets.has(comparable(f))) continue;
+    const st = statOf(f, cwd);
+    if (st && auth.ids.has(`${st.dev}:${st.ino}`)) continue;
     if (!seen.has(f)) {
       seen.add(f);
       allFiles.push(f);
@@ -298,50 +384,51 @@ export function captureChangedFiles(baseRef: string, cwd: string): ChangedFile[]
     ? parseNumstatBinaries(numstatResult.stdout)
     : new Set<string>();
 
+  const { token } = readStrideAuth(cwd);
   const results: ChangedFile[] = [];
   for (const file of files) {
     let isBinary = false;
     let diffText = "";
 
     if (untrackedSet.has(file)) {
-      diffText = runGitAllowFail(
-        ["diff", "--no-index", "--no-color", "/dev/null", file],
-        cwd,
-      );
+      // For a folder, or a link to one, git reads the file named "null" inside
+      // it, which .stride_auth.md can point at, and a link to a named pipe
+      // would wait forever. Neither has text; a dangling link does.
+      const st = statOf(file, cwd);
+      if (!st || st.isFile()) {
+        diffText = runGitAllowFail(
+          ["diff", "--no-index", "--no-color", "--", "/dev/null", file],
+          cwd,
+        );
+      }
       if (/(^|\n)Binary files .* differ(\n|$)/.test(diffText)) {
         isBinary = true;
       }
     } else if (trackedBinaries.has(file)) {
       isBinary = true;
     } else {
-      const tr = runGit(["diff", base, "--", file], cwd);
+      // git reads a path as a pattern, so "*.md" would match the credentials
+      // file: the path goes in as literal text, with that file excluded as
+      // well. A submodule shows as its commit only.
+      const tr = runGit(
+        ["diff", "--submodule=short", base, "--", `:(literal)${file}`, ...withoutAuth],
+        cwd,
+      );
       diffText = tr.ok ? tr.stdout : "";
     }
 
     if (isBinary) {
       results.push({ path: file, diff: BIN_PLACEHOLDER });
     } else {
-      results.push({ path: file, diff: truncateDiff(diffText) });
+      results.push({ path: file, diff: truncateDiff(withoutToken(diffText, token)) });
     }
   }
 
   return results;
 }
 
-const API_BASE_RE = /https?:\/\/[A-Za-z0-9._-]+(?::[0-9]+)?/;
-const TOKEN_RE = /Bearer +([A-Za-z0-9._+/=-]+)/;
-
-export function extractApiBase(command: string): string | null {
-  if (!command) return null;
-  const match = command.match(API_BASE_RE);
-  return match ? match[0] : null;
-}
-
-export function extractToken(command: string): string | null {
-  if (!command) return null;
-  const match = command.match(TOKEN_RE);
-  return match ? match[1] : null;
-}
+/** The limit on the whole upload. */
+const UPLOAD_TIMEOUT_MS = 30_000;
 
 /**
  * PUT the changed-files list to `/api/tasks/:id/changed_files`. Returns the
@@ -384,6 +471,9 @@ export async function putChangedFiles(
         "Content-Type": "application/json",
       },
       body,
+      // The token and the diff go to the configured server and nowhere else.
+      redirect: "manual",
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
     if (!resp.ok) {
       // Surface a failed upload instead of dropping it silently. The diff is
@@ -448,6 +538,7 @@ export function taskSkipsDiffUpload(
 export const CHANGED_FILES_SNAPSHOT_FILE = ".stride-changed-files.json";
 export const DIFF_UPLOAD_STATE_FILE = ".stride-diff-upload-state";
 export const CLAIM_DIRTY_BASELINE_FILE = ".stride-claim-dirty.json";
+const ENV_CACHE_FILE = ".stride-env-cache";
 
 /**
  * Capture the set of files already dirty relative to HEAD at claim time, mapping
@@ -495,15 +586,7 @@ export function writeClaimDirtyBaseline(
   cwd: string,
   baseline: Record<string, string>,
 ): void {
-  try {
-    fs.writeFileSync(
-      path.join(cwd, CLAIM_DIRTY_BASELINE_FILE),
-      JSON.stringify(baseline),
-      { encoding: "utf-8", mode: 0o600 },
-    );
-  } catch {
-    // best-effort; not fatal
-  }
+  writeStateFile(path.join(cwd, CLAIM_DIRTY_BASELINE_FILE), JSON.stringify(baseline));
 }
 
 /**
@@ -517,7 +600,7 @@ export function readClaimDirtyBaseline(cwd: string): Record<string, string> {
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+    parsed = JSON.parse(readTextFile(file));
   } catch {
     return {};
   }
@@ -538,15 +621,7 @@ export function readClaimDirtyBaseline(cwd: string): Record<string, string> {
  * identical on-disk artifact.
  */
 function writeSnapshot(cwd: string, snapshot: ChangedFile[]): void {
-  try {
-    fs.writeFileSync(
-      path.join(cwd, CHANGED_FILES_SNAPSHOT_FILE),
-      JSON.stringify(snapshot),
-      { encoding: "utf-8" },
-    );
-  } catch {
-    // best-effort; not fatal
-  }
+  writeStateFile(path.join(cwd, CHANGED_FILES_SNAPSHOT_FILE), JSON.stringify(snapshot));
 }
 
 /**
@@ -568,20 +643,15 @@ export function recordDiffUploadState(
   httpCode: number,
   base?: string,
 ): void {
-  try {
-    // (D142) The trust-guard-resolved snapshot base rides along (a commit SHA
-    // only — never a URL or token) so the before_review self-heal reuses the
-    // after_doing-time judgment instead of re-resolving against origin refs the
-    // section's own `git push` may have moved.
-    const baseLine = base ? `base=${base}\n` : "";
-    fs.writeFileSync(
-      path.join(cwd, DIFF_UPLOAD_STATE_FILE),
-      `task_id=${taskId}\nhttp_code=${httpCode}\n${baseLine}`,
-      { encoding: "utf-8", mode: 0o600 },
-    );
-  } catch {
-    // best-effort; not fatal
-  }
+  // (D142) The trust-guard-resolved snapshot base rides along (a commit SHA
+  // only — never a URL or token) so the before_review self-heal reuses the
+  // after_doing-time judgment instead of re-resolving against origin refs the
+  // section's own `git push` may have moved.
+  const baseLine = base ? `base=${base}\n` : "";
+  writeStateFile(
+    path.join(cwd, DIFF_UPLOAD_STATE_FILE),
+    `task_id=${taskId}\nhttp_code=${httpCode}\n${baseLine}`,
+  );
 }
 
 /**
@@ -602,7 +672,7 @@ export function readDiffUploadState(cwd: string): {
 
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf-8");
+    text = readTextFile(file);
   } catch {
     return { taskId: undefined, httpCode: undefined, base: undefined };
   }
@@ -729,8 +799,7 @@ export async function finalizeAfterDoing(opts: FinalizeOptions): Promise<void> {
   writeSnapshot(cwd, snapshot);
 
   if (!targetId) return;
-  const apiBase = extractApiBase(command);
-  const token = extractToken(command);
+  const { apiBase, token } = readStrideAuth(cwd);
   if (!apiBase || !token) return;
 
   // (W2998) A 2xx deletes the snapshot inside the helper.
@@ -787,8 +856,7 @@ export async function selfHealChangedFilesUpload(
 
   // Resolve credentials before touching the snapshot so a missing token leaves
   // the prior (possibly stale) snapshot intact rather than clobbering it.
-  const apiBase = extractApiBase(command);
-  const token = extractToken(command);
+  const { apiBase, token } = readStrideAuth(cwd);
   if (!apiBase || !token) return;
 
   // (D142) Reuse the base finalizeAfterDoing resolved and persisted for THIS
@@ -827,17 +895,9 @@ export async function selfHealChangedFilesUpload(
     console.error(
       `stride-hook: CHANGED_FILES UPLOAD UNRESOLVED for task ${targetId} (HTTP ${code}) after the before_review retry — the review will show NO file diffs. Re-run the changed_files PUT to recover.`,
     );
-    try {
-      fs.appendFileSync(path.join(cwd, DIFF_UPLOAD_STATE_FILE), "unresolved=yes\n", {
-        encoding: "utf-8",
-      });
-    } catch {
-      // best-effort; never disturb the completion
-    }
+    appendStateFile(path.join(cwd, DIFF_UPLOAD_STATE_FILE), "unresolved=yes\n");
   }
 }
-
-const ENV_CACHE_FILE = ".stride-env-cache";
 
 /**
  * Reads the env cache file directly and returns TASK_ID and TASK_BASE_REF,
@@ -865,7 +925,7 @@ export function readFinalizerEnv(cwd: string): {
 
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf-8");
+    text = readTextFile(file);
   } catch {
     return empty;
   }
